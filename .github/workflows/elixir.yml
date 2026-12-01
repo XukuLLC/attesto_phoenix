@@ -136,7 +136,16 @@ jobs:
         run: |
           set -o pipefail
           mix deps.get
-          mix deps.compile
+          # Phoenix 1.7.25 is the supported floor, and its published project
+          # config still emits upstream Elixir 1.20 warnings. Preserve the
+          # dependency log on failure without turning successful third-party
+          # compilation into annotations; the forced AttestoPhoenix compile
+          # below remains warning-clean and enforced.
+          deps_compile_log="${RUNNER_TEMP}/attesto_phoenix_minimum_deps_compile.log"
+          if ! mix deps.compile >"$deps_compile_log" 2>&1; then
+            cat "$deps_compile_log"
+            exit 1
+          fi
           compile_log="${RUNNER_TEMP}/attesto_phoenix_minimum_compile.log"
           mix deps.compile attesto_phoenix --force 2>&1 | tee "$compile_log"
           if grep -F "warning:" "$compile_log"; then
@@ -172,7 +181,14 @@ jobs:
           mix local.hex --force
           mix local.rebar --force
           mix deps.get
-          mix deps.compile
+          # See the minimum-consumer job above: keep the intentionally pinned
+          # Phoenix 1.7.25 dependency log diagnostic-only on success while the
+          # AttestoPhoenix compile remains warning-clean and enforced.
+          deps_compile_log="${RUNNER_TEMP}/attesto_phoenix_released_minimum_deps_compile.log"
+          if ! mix deps.compile >"$deps_compile_log" 2>&1; then
+            cat "$deps_compile_log"
+            exit 1
+          fi
           compile_log="${RUNNER_TEMP}/attesto_phoenix_released_minimum_compile.log"
           mix deps.compile attesto_phoenix --force 2>&1 | tee "$compile_log"
           if grep -F "warning:" "$compile_log"; then
