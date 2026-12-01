@@ -6,7 +6,7 @@ functions and behaviour contracts remain compatible within 4.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
-## [Unreleased]
+## [4.29.0] - 2026-12-01
 
 ### Added
 
@@ -32,6 +32,8 @@ defaults in a minor release.
 - `ConsentGrant.binding_from_params/3` and `safe_binding_from_params/3` take
   a `:resource` option, the bound `request.resource`, so a consent minted for
   a request whose resource was defaulted matches `ConsentGrant.binding/2`.
+- Thanks to [@oliver-kriska](https://github.com/oliver-kriska) for the
+  contribution in [#40](https://github.com/XukuLLC/attesto_phoenix/pull/40).
 
 ## [4.28.0] - 2026-11-26
 
