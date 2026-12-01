@@ -4217,6 +4217,241 @@ defmodule AttestoPhoenix.Controller.AuthorizeControllerTest do
     end
   end
 
+  describe "default resource for a request naming none (resource_indicators :default_resources_for)" do
+    @default_resource "https://issuer.example.com/mcp/reports"
+
+    defp put_default_resource_config(default_fun, extra \\ []) do
+      put_config(
+        Keyword.merge(
+          [
+            resource_indicators: [
+              allowed_resources: [@default_resource],
+              default_resources_for: default_fun
+            ]
+          ],
+          extra
+        )
+      )
+    end
+
+    test "binds the host's default to the code when the request carries no resource" do
+      test_pid = self()
+
+      put_default_resource_config(fn client, scope ->
+        send(test_pid, {:default_resources_for, client, scope})
+        [@default_resource]
+      end)
+
+      code = location_query(call(valid_params()))["code"]
+
+      assert is_binary(code)
+      assert TestStore.peek(code).data.resource == [@default_resource]
+      assert_received {:default_resources_for, %{id: @client_id}, ["openid", "profile"]}
+    end
+
+    test "a request without scope resolves its default from the policy's scope (RFC 6749 §3.3)" do
+      test_pid = self()
+
+      put_default_resource_config(
+        fn _client, scope ->
+          send(test_pid, {:default_resources_for, scope})
+          if "reports" in scope, do: [@default_resource], else: []
+        end,
+        authorize_scope: fn _client, requested -> {:ok, if(requested == [], do: ["reports"], else: requested)} end
+      )
+
+      code = valid_params() |> Map.drop(["scope", "nonce"]) |> call() |> location_query() |> Map.get("code")
+
+      assert is_binary(code)
+      assert_received {:default_resources_for, ["reports"]}
+      assert %{scope: ["reports"], resource: [@default_resource]} = TestStore.peek(code).data
+    end
+
+    test "consent, the principal's policy, and the private context see the defaulted resource" do
+      test_pid = self()
+
+      put_default_resource_config(fn _client, _scope -> [@default_resource] end,
+        authorize_subject_scope: fn _client, _subject, scope, resources ->
+          send(test_pid, {:subject_policy, resources})
+          {:ok, scope}
+        end,
+        consent: fn _conn, request, subject ->
+          send(test_pid, {:consent, request.resource})
+          {:consented, subject}
+        end
+      )
+
+      assert is_binary(location_query(call(valid_params()))["code"])
+      assert_received {:subject_policy, [@default_resource]}
+      assert_received {:consent, [@default_resource]}
+    end
+
+    test "an explicit resource wins and the callback is not invoked" do
+      test_pid = self()
+      explicit = "https://issuer.example.com"
+
+      put_default_resource_config(fn _client, _scope ->
+        send(test_pid, :default_resources_for)
+        [@default_resource]
+      end)
+
+      code = location_query(call(valid_params(%{"resource" => explicit})))["code"]
+
+      assert TestStore.peek(code).data.resource == [explicit]
+      refute_received :default_resources_for
+    end
+
+    test "a default the client may not target is invalid_target, like a requested one, before login" do
+      test_pid = self()
+
+      put_default_resource_config(fn _client, _scope -> ["https://elsewhere.example.com/mcp"] end,
+        authenticate_resource_owner: fn _conn, _request, _opts ->
+          send(test_pid, {:authenticate_called, :default})
+          {:authenticated, %{subject: "user-42", auth_time: System.system_time(:second)}}
+        end
+      )
+
+      default_query = location_query(call(valid_params()))
+      refute_received {:authenticate_called, :default}
+      explicit_query = location_query(call(valid_params(%{"resource" => "https://elsewhere.example.com/mcp"})))
+
+      assert %{"error" => "invalid_target", "state" => "xyz"} = default_query
+      refute Map.has_key?(default_query, "code")
+      assert explicit_query["error"] == default_query["error"]
+    end
+
+    test "a per-client allowance admits the default exactly as it admits a requested resource" do
+      put_config(
+        resource_indicators: [
+          allowed_resources_for: fn %{id: @client_id} -> [@default_resource] end,
+          default_resources_for: fn _client, _scope -> [@default_resource] end
+        ]
+      )
+
+      code = location_query(call(valid_params()))["code"]
+      assert TestStore.peek(code).data.resource == [@default_resource]
+    end
+
+    test "a malformed default is invalid_target and logged without its value" do
+      for bad <- [["not a uri"], ["https://issuer.example.com/mcp#fragment"], [:not_a_string]] do
+        put_default_resource_config(fn _client, _scope -> bad end)
+
+        log =
+          capture_log(fn ->
+            assert %{"error" => "invalid_target", "state" => "xyz"} = location_query(call(valid_params()))
+          end)
+
+        assert log =~ "default_resources_for returned an entry that is not an absolute resource URI"
+        refute log =~ "not a uri"
+      end
+    end
+
+    test "a three-argument scope policy is asked again with the default and may narrow for it" do
+      test_pid = self()
+
+      put_default_resource_config(fn _client, _scope -> [@default_resource] end,
+        authorize_scope: fn _client, requested, resources ->
+          send(test_pid, {:scope_policy, requested, resources})
+          if resources == [@default_resource], do: {:ok, requested -- ["profile"]}, else: {:ok, requested}
+        end
+      )
+
+      code = location_query(call(valid_params()))["code"]
+
+      assert_received {:scope_policy, ["openid", "profile"], []}
+      assert_received {:scope_policy, ["openid", "profile"], [@default_resource]}
+      assert %{scope: ["openid"], resource: [@default_resource]} = TestStore.peek(code).data
+    end
+
+    test "a three-argument scope policy refusing the default refuses before the resource owner is asked" do
+      test_pid = self()
+
+      put_default_resource_config(fn _client, _scope -> [@default_resource] end,
+        authorize_scope: fn _client, requested, resources ->
+          if resources == [], do: {:ok, requested}, else: {:error, :invalid_target}
+        end,
+        authenticate_resource_owner: fn _conn, _request, _opts ->
+          send(test_pid, {:authenticate_called, :policy})
+          {:authenticated, %{subject: "user-42", auth_time: System.system_time(:second)}}
+        end
+      )
+
+      assert %{"error" => "invalid_target", "state" => "xyz"} = location_query(call(valid_params()))
+      refute_received {:authenticate_called, _}
+    end
+
+    test "the second policy answer may not add scope" do
+      put_default_resource_config(fn _client, _scope -> [@default_resource] end,
+        authorize_scope: fn _client, requested, resources ->
+          if resources == [], do: {:ok, requested}, else: {:ok, requested ++ ["email"]}
+        end
+      )
+
+      assert %{"error" => "invalid_scope"} = location_query(call(valid_params()))
+    end
+
+    test "an empty default keeps the audience default" do
+      put_default_resource_config(fn _client, _scope -> [] end)
+
+      code = location_query(call(valid_params()))["code"]
+      assert TestStore.peek(code).data.resource == []
+    end
+
+    test "without the callback a request naming no resource is unchanged" do
+      put_config(resource_indicators: [allowed_resources: [@default_resource]])
+
+      code = location_query(call(valid_params()))["code"]
+      assert TestStore.peek(code).data.resource == []
+    end
+
+    test "a callback that breaks its return contract raises" do
+      put_default_resource_config(fn _client, _scope -> {:ok, [@default_resource]} end)
+
+      assert_raise RuntimeError, ~r/default_resources_for callback violated its return contract/, fn ->
+        call(valid_params())
+      end
+    end
+
+    test "a resumed request is defaulted again and binds the same resource" do
+      test_pid = self()
+
+      put_default_resource_config(
+        fn _client, _scope ->
+          send(test_pid, :default_resources_for)
+          [@default_resource]
+        end,
+        authenticate_resource_owner: &__MODULE__.park_or_authenticate/3,
+        interaction_browser_binding: &__MODULE__.browser_binding/1
+      )
+
+      assert call_query(valid_params()).resp_body == "login"
+      assert_received {:parked, resume_id}
+      assert_received :default_resources_for
+
+      code = location_query(call_query(%{"resume" => resume_id}))["code"]
+
+      assert is_binary(code)
+      assert_received :default_resources_for
+      assert TestStore.peek(code).data.resource == [@default_resource]
+    end
+
+    test "a request resolved from PAR without a resource takes the default" do
+      request_uri = "urn:ietf:params:oauth:request_uri:default-resource"
+
+      put_default_resource_config(fn _client, _scope -> [@default_resource] end,
+        require_pushed_authorization_requests: true,
+        par_store: PARStore
+      )
+
+      :ok = PARStore.put(request_uri, valid_params(), 60)
+
+      code = location_query(call(%{"client_id" => @client_id, "request_uri" => request_uri}))["code"]
+
+      assert is_binary(code)
+      assert TestStore.peek(code).data.resource == [@default_resource]
+    end
+  end
+
   describe "prompt=none (no interactive UI)" do
     test "the host is told the request is non-interactive" do
       call(valid_params(%{"prompt" => "none"}))

@@ -33,6 +33,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
   """
 
   alias Attesto.{CIBA, ResourceIndicator}
+  alias AttestoPhoenix.AuthorizationServer.DefaultResource
   alias AttestoPhoenix.{Callback, ClientIdMetadata, Config, OAuthError, ReplayClaim}
 
   require Logger
@@ -76,6 +77,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
          params = strip_client_auth(request.params),
          {:ok, validated} <- validate(config, client_map, params),
          :ok <- validate_acr_values(validated),
+         {:ok, validated} <- default_resource(config, request.client, validated),
          :ok <- authorize_resource(config, request.client, validated),
          :ok <- guard_replay(config, validated),
          {:ok, subject} <- resolve_user(config, validated),
@@ -171,6 +173,22 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
 
   defp valid_acr_value?(value) do
     byte_size(value) <= @max_acr_value_bytes and Attesto.Claims.no_terminal_controls?(value)
+  end
+
+  # RFC 8707: a request naming no `resource` takes the host's
+  # `:default_resources_for` choice, which is then authorized below exactly
+  # like a requested resource and stored on the request.
+  defp default_resource(config, client, %CIBA.Request{resource: requested, scope: scope} = request) do
+    case DefaultResource.resolve_requested_scope(config, client, requested, scope) do
+      {:ok, resources} ->
+        {:ok, %{request | resource: resources}}
+
+      {:error, :invalid_scope} ->
+        {:error, error(:invalid_scope, "the requested scope is not allowed")}
+
+      {:error, :invalid_target} ->
+        {:error, error(:invalid_target, "the resource for this request is not served by this authorization server")}
+    end
   end
 
   # RFC 8707 §2.2: syntax is validated in the conn-free CIBA request parser;

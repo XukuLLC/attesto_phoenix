@@ -1539,6 +1539,46 @@ defmodule AttestoPhoenix.ConfigTest do
       end
     end
 
+    test "an invalid default-resource callback fails at boot" do
+      assert_raise ArgumentError, ~r/:default_resources_for must be a two-argument callback/, fn ->
+        config(resource_indicators: [default_resources_for: fn _client -> [] end])
+      end
+    end
+
+    test "default resources are empty without a callback and come from it otherwise" do
+      refute Config.default_resources_configured?(config())
+      assert Config.default_resources(config(), :client, ["read"]) == []
+
+      built =
+        config(
+          resource_indicators: [
+            default_resources_for: fn client, scope ->
+              ["https://resource.example/" <> "#{client}/#{Enum.join(scope)}"]
+            end
+          ]
+        )
+
+      assert Config.default_resources_configured?(built)
+      assert Config.default_resources(built, :client, ["read"]) == ["https://resource.example/client/read"]
+    end
+
+    test "the default-resource callback receives CIMD metadata rather than the internal wrapper" do
+      built =
+        config(
+          resource_indicators: [
+            default_resources_for: fn metadata, scope ->
+              refute match?(%CIMDClient{}, metadata)
+              assert metadata["client_id"] == "https://client.example/metadata.json"
+              assert scope == ["read"]
+              ["https://resource.example/cimd"]
+            end
+          ]
+        )
+
+      client = %CIMDClient{metadata: %{"client_id" => "https://client.example/metadata.json", "scope" => "read"}}
+      assert Config.default_resources(built, client, ["read"]) == ["https://resource.example/cimd"]
+    end
+
     test "invalid dynamic callback entries are ignored without poisoning valid trust" do
       resource = "https://resource.example/per-client"
 

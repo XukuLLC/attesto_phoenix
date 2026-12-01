@@ -102,6 +102,29 @@ defmodule AttestoPhoenix.ConsentGrantTest do
                ConsentGrant.binding_hash(ConsentGrant.binding(narrowed, @subject))
     end
 
+    test "the :resource option binds the resource the request was bound to, not the raw parameter" do
+      # A request naming no resource reaches :consent with the host's
+      # resource_indicators :default_resources_for choice in request.resource.
+      resource = "https://api.example/mcp/reports"
+      defaulted = request(resource: [resource])
+
+      refute ConsentGrant.binding_hash(ConsentGrant.binding_from_params(params(), @subject)) ==
+               ConsentGrant.binding_hash(ConsentGrant.binding(defaulted, @subject))
+
+      for option <- [[resource], resource] do
+        assert ConsentGrant.binding_hash(
+                 ConsentGrant.binding_from_params(params(), @subject, scope: defaulted.scope, resource: option)
+               ) == ConsentGrant.binding_hash(ConsentGrant.binding(defaulted, @subject))
+      end
+    end
+
+    test "a malformed :resource option is refused" do
+      for resource <- ["", [""], [:api], 42, %{}] do
+        assert {:error, :invalid_binding} =
+                 ConsentGrant.safe_binding_from_params(params(), @subject, resource: resource)
+      end
+    end
+
     test "a malformed :scope option is refused" do
       for scope <- [[""], ["two words"], [:openid], 42, %{}] do
         assert {:error, :invalid_binding} = ConsentGrant.safe_binding_from_params(params(), @subject, scope: scope)

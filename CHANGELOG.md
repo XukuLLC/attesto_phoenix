@@ -6,6 +6,33 @@ functions and behaviour contracts remain compatible within 4.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [Unreleased]
+
+### Added
+
+- `resource_indicators: [default_resources_for: callback]` chooses the RFC 8707
+  resources for a request that names none (#39). The callback receives the
+  client and the effective scope, after the `:authorize_scope` default for an
+  omitted scope, and returns resource identifiers. It runs only when the
+  request carries no `resource`: at the authorization endpoint (direct,
+  pushed, and resumed requests), device authorization, and CIBA. The result
+  passes the same checks as a requested `resource`, so a malformed or
+  unserved identifier is `invalid_target` and the callback cannot widen what a
+  client may target. The bound resources set the access-token `aud` at
+  redemption and refresh as a requested `resource` does. This serves clients
+  that never send `resource`, such as Microsoft Copilot Studio's MCP connector,
+  when each protected resource requires its own audience. Unset, or `[]`,
+  keeps the `:audience` default.
+- With the callback configured, device authorization and CIBA requests that
+  name no `resource` run the `:authorize_scope` policy at the request
+  endpoint to find the effective scope; a refusal there is `invalid_scope`.
+  At the authorization endpoint a three-argument `:authorize_scope` policy is
+  asked again with the bound default and may only narrow, so it refuses or
+  narrows before the resource owner is asked rather than at redemption.
+- `ConsentGrant.binding_from_params/3` and `safe_binding_from_params/3` take
+  a `:resource` option, the bound `request.resource`, so a consent minted for
+  a request whose resource was defaulted matches `ConsentGrant.binding/2`.
+
 ## [4.28.0] - 2026-11-26
 
 Requires `attesto >= 2.32.0 and < 3.0.0` and

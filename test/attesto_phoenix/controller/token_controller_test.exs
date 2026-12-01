@@ -2758,6 +2758,33 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
       assert peek_claims(body(full)["access_token"])["aud"] == resources
     end
 
+    test "a code bound to a defaulted resource audiences access and refreshed tokens without a token-request resource" do
+      # The authorization endpoint binds a `:default_resources_for` choice to the
+      # code exactly as it binds a requested `resource`; a client that never sends
+      # `resource` (RFC 8707) still gets that audience at redemption and refresh.
+      enable_minting()
+      start_refresh_store()
+      resource = "https://api.example/mcp/reports"
+
+      code_store = start_code_store("oc_sub-1", ["read", "offline_access"], resource: [resource])
+      put_config(refresh_store: Attesto.RefreshStore.ETS, code_store: code_store)
+
+      conn = post_auth_code()
+
+      assert conn.status == 200
+      assert peek_claims(body(conn)["access_token"])["aud"] == resource
+
+      refreshed =
+        post_token(%{
+          "grant_type" => "refresh_token",
+          "client_id" => "public-1",
+          "refresh_token" => body(conn)["refresh_token"]
+        })
+
+      assert refreshed.status == 200
+      assert peek_claims(body(refreshed)["access_token"])["aud"] == resource
+    end
+
     test "no refresh token when offline_access is absent and no host gate is set" do
       enable_minting()
       start_refresh_store()

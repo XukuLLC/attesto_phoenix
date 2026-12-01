@@ -23,6 +23,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorization do
   """
 
   alias Attesto.{DeviceCode, MapParams, ResourceIndicator, Scope}
+  alias AttestoPhoenix.AuthorizationServer.DefaultResource
   alias AttestoPhoenix.{ClientIdMetadata, Config, DPoP.Adapter, OAuthError}
 
   @error_invalid_request :invalid_request
@@ -65,7 +66,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorization do
     with {:ok, store} <- require_store(config),
          {:ok, client_id} <- resolve_client_id(config, request),
          {:ok, scope} <- parse_scope(params),
-         {:ok, resource} <- resolve_resource(config, client, params),
+         {:ok, resource} <- resolve_resource(config, client, scope, params),
          {:ok, dpop_jkt} <- resolve_dpop(config, request),
          :ok <- require_dpop_for_public(request, dpop_jkt),
          {:ok, issued} <- issue(store, config, client_id, scope, resource, dpop_jkt) do
@@ -112,9 +113,11 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorization do
 
   # RFC 8707 §2: validate (§2.1) + authorize (§2.2) the requested resource
   # indicator(s) and bind them to the device code, exactly as the authorize
-  # endpoint binds them to an authorization code.
-  defp resolve_resource(config, client, params) do
-    with {:ok, resources} <- validate_resource(params) do
+  # endpoint binds them to an authorization code. A request naming no resource
+  # takes the host's `:default_resources_for` choice, authorized the same way.
+  defp resolve_resource(config, client, scope, params) do
+    with {:ok, requested} <- validate_resource(params),
+         {:ok, resources} <- default_resource(config, client, requested, scope) do
       case ResourceIndicator.authorize(
              resources,
              Config.allowed_resources(config, ClientIdMetadata.host_client(client))
@@ -122,6 +125,14 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorization do
         {:ok, resources} -> {:ok, resources}
         {:error, :invalid_target} -> {:error, error(@error_invalid_target, "the requested resource is not served")}
       end
+    end
+  end
+
+  defp default_resource(config, client, requested, scope) do
+    case DefaultResource.resolve_requested_scope(config, client, requested, scope) do
+      {:ok, resources} -> {:ok, resources}
+      {:error, :invalid_scope} -> {:error, error(@error_invalid_scope, "the requested scope is not allowed")}
+      {:error, :invalid_target} -> {:error, error(@error_invalid_target, "the resource for this request is not served")}
     end
   end
 

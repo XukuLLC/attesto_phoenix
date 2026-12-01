@@ -631,7 +631,8 @@ config :my_app, AttestoPhoenix.Config,
   # RFC 8707 resource indicators (optional; see below)
   resource_indicators: [
     allowed_resources: ["https://api.example.com/a", "https://api.example.com/b"],
-    allowed_resources_for: {MyApp.OAuth, :resources_for}  # optional per-client (client -> [uri])
+    allowed_resources_for: {MyApp.OAuth, :resources_for},  # optional per-client (client -> [uri])
+    default_resources_for: {MyApp.OAuth, :default_resources} # optional (client, scope -> [uri]) when no resource is sent
   ]
 ```
 
@@ -1088,7 +1089,29 @@ server is willing to mint for (besides its own `:audience`, always served);
 `:allowed_resources_for` is an optional `(client -> [uri])` callback for
 per-client scoping. With neither set and no `resource` requested, issuance keeps
 the single configured `:audience` — so single-resource deployments need no
-change. This is the issuer half of the RFC 9728 ↔ RFC 8707 chain: a resource
+change.
+
+Some clients never send `resource` (Microsoft Copilot Studio's MCP connector,
+for one), so their tokens carry `:audience` and a resource server that requires
+its own identifier in `aud` rejects them. `:default_resources_for` is an
+optional `(client, scope -> [uri])` callback that chooses the resources for a
+request naming none. It runs at the authorization endpoint (direct, pushed, and
+resumed requests), device authorization, and CIBA, and receives the effective
+scope after the `:authorize_scope` default for an omitted scope. Its result is
+checked exactly like a requested `resource`, so it cannot widen what a client
+may target, and `[]` keeps the `:audience` default:
+
+```elixir
+def default_resources(_client, scope) do
+  # One MCP endpoint per scope family; ambiguous scope keeps the default audience.
+  case scope |> Enum.map(&MyApp.MCP.endpoint_for_scope/1) |> Enum.reject(&is_nil/1) |> Enum.uniq() do
+    [uri] -> [uri]
+    _none_or_several -> []
+  end
+end
+```
+
+This is the issuer half of the RFC 9728 ↔ RFC 8707 chain: a resource
 advertises its identifier via protected-resource metadata, the client echoes it
 as `resource`, the AS mints that `aud`, and the resource server validates it.
 See [`attesto_mcp_server`](https://hex.pm/packages/attesto_mcp_server) for the
