@@ -10,7 +10,7 @@ defmodule AttestoPhoenix.Controller.BackchannelAuthenticationController do
   §13 / RFC 6749 §5.2 error). Every grant/binding decision lives in the core.
 
   Unlike the device-authorization endpoint, CIBA is **confidential-clients-only**
-  (FAPI-CIBA §5.2.2): the client authenticates with `private_key_jwt` or mTLS
+  (FAPI-CIBA Draft 04 §4.1.1): the client authenticates with `private_key_jwt` or mTLS
   (`allow_public: false`), so a public/`:none` client is rejected.
 
   The endpoint is served only when the host enables the grant
@@ -55,7 +55,7 @@ defmodule AttestoPhoenix.Controller.BackchannelAuthenticationController do
       else: {:error, OAuthError.new(:invalid_request, "CIBA is not enabled", status: 400)}
   end
 
-  # FAPI-CIBA §5.2.2: the backchannel authentication endpoint accepts confidential
+  # FAPI-CIBA Draft 04 §4.1.1: the backchannel authentication endpoint accepts confidential
   # clients only (`private_key_jwt` / mTLS), so `allow_public: false`. The client
   # assertion `aud` may be the issuer identifier, the token endpoint URL, or this
   # backchannel endpoint's own URL (RFC 7523 §3: any value that identifies the

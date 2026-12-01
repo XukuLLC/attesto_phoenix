@@ -1006,6 +1006,73 @@ defmodule AttestoPhoenix.Controller.RegistrationControllerTest do
       assert attrs["jwks"] == jwks
     end
 
+    test "validates CIBA login-hint-token types against the advertised catalog" do
+      test_pid = self()
+      field = "backchannel_endpoint_login_hint_token_types"
+      supported = "urn:example:login-hint-token"
+
+      cfg =
+        config(
+          ciba: [enabled: true, login_hint_token_types_supported: [supported]],
+          register_client: fn attrs ->
+            send(test_pid, {:persisted_ciba_types, attrs})
+            {:ok, attrs}
+          end
+        )
+
+      conn =
+        post_register(cfg, %{
+          "grant_types" => ["client_credentials"],
+          field => [supported]
+        })
+
+      assert conn.status == 201
+      assert body(conn)[field] == [supported]
+      assert_receive {:persisted_ciba_types, %{^field => [^supported]}}
+
+      for {config, requested} <- [
+            {cfg, ["urn:example:unsupported"]},
+            {config([]), [supported]}
+          ] do
+        rejected =
+          post_register(config, %{
+            "grant_types" => ["client_credentials"],
+            field => requested
+          })
+
+        assert rejected.status == 400
+        assert body(rejected)["error"] == "invalid_client_metadata"
+        assert body(rejected)["error_description"] =~ "unsupported"
+      end
+    end
+
+    test "rejects malformed CIBA login-hint-token type metadata" do
+      field = "backchannel_endpoint_login_hint_token_types"
+      supported = "urn:example:login-hint-token"
+      cfg = config(ciba: [enabled: true, login_hint_token_types_supported: [supported]])
+
+      for invalid <- [
+            supported,
+            [""],
+            [123],
+            [<<255>>],
+            [supported, supported],
+            ["line\nbreak"],
+            [String.duplicate("a", 129)],
+            Enum.map(1..65, &"urn:example:type:#{&1}")
+          ] do
+        conn =
+          post_register(cfg, %{
+            "grant_types" => ["client_credentials"],
+            field => invalid
+          })
+
+        assert conn.status == 400
+        assert body(conn)["error"] == "invalid_client_metadata"
+        assert body(conn)["error_description"] =~ field
+      end
+    end
+
     test "drops unknown fields and never hands them to the host store" do
       test_pid = self()
 
@@ -1258,6 +1325,7 @@ defmodule AttestoPhoenix.Controller.RegistrationControllerTest do
     test "bounds registration metadata collections" do
       oversized_values = [
         {"contacts", Enum.map(1..65, &"security-#{&1}@example.com")},
+        {"backchannel_endpoint_login_hint_token_types", Enum.map(1..65, &"type-#{&1}")},
         {"client_attestation_signing_alg_values_supported", Enum.map(1..65, &"future-alg-#{&1}")},
         {"post_logout_redirect_uris", Enum.map(1..65, &"https://client.example/logout/#{&1}")},
         {"redirect_uris", Enum.map(1..65, &"https://client.example/callback/#{&1}")}

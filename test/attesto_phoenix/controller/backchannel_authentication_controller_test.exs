@@ -2,7 +2,7 @@ defmodule AttestoPhoenix.Controller.BackchannelAuthenticationControllerTest do
   @moduledoc """
   Tests for the CIBA backchannel authentication endpoint (OpenID Connect CIBA
   Core 1.0 §7.1). Exercises the controller-owned framing: confidential client
-  authentication (FAPI-CIBA §5.2.2), the §7.3 acknowledgement body, and §13
+  authentication (FAPI-CIBA Draft 04 §4.1.1), the §7.3 acknowledgement body, and §13
   error rendering. Host policy is a real `%AttestoPhoenix.Config{}` resolved
   from the application environment, as a deployment supplies it.
   """
@@ -45,6 +45,12 @@ defmodule AttestoPhoenix.Controller.BackchannelAuthenticationControllerTest do
 
     ping_client = %{client | id: "ping-1", ciba: %{token_delivery_mode: :ping}}
 
+    signed_client = %{
+      client
+      | id: "signed-1",
+        ciba: %{token_delivery_mode: :poll, request_signing_alg: "ES256"}
+    }
+
     prev_otp = Application.get_env(:attesto_phoenix, :otp_app)
     Application.put_env(:attesto_phoenix, :otp_app, :attesto_phoenix)
 
@@ -57,6 +63,7 @@ defmodule AttestoPhoenix.Controller.BackchannelAuthenticationControllerTest do
       load_client: fn
         "cli-1" -> {:ok, client}
         "ping-1" -> {:ok, ping_client}
+        "signed-1" -> {:ok, signed_client}
         _ -> {:error, :not_found}
       end,
       verify_client_secret: fn
@@ -72,7 +79,7 @@ defmodule AttestoPhoenix.Controller.BackchannelAuthenticationControllerTest do
       require_https: false,
       ciba_store: Store,
       replay_check: fn _key, _ttl -> :ok end,
-      ciba: [enabled: true, require_signed_request: false]
+      ciba: [enabled: true]
     ]
 
     Application.put_env(:attesto_phoenix, @config_key, base)
@@ -200,13 +207,13 @@ defmodule AttestoPhoenix.Controller.BackchannelAuthenticationControllerTest do
   test "accepts a signed authentication request (§7.1.1)" do
     jwt =
       signed_request(%{
-        "iss" => "cli-1",
+        "iss" => "signed-1",
         "aud" => "https://issuer.example",
         "scope" => "openid",
         "login_hint" => "alice@example.test"
       })
 
-    conn = call(%{"request" => jwt}, [basic("cli-1", "s3cr3t")])
+    conn = call(%{"request" => jwt}, [basic("signed-1", "s3cr3t")])
     assert conn.status == 200
     assert is_binary(body(conn)["auth_req_id"])
   end

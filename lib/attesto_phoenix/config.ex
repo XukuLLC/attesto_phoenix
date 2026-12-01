@@ -95,8 +95,8 @@ defmodule AttestoPhoenix.Config do
       callback that performs the same fixed password-hash work for an unknown,
       revoked, or wrong-method client. Its return value is ignored. Configure
       this when `:verify_client_secret` accepts only the host client type. The
-      legacy `:unknown_client` argument remains as a compatibility fallback for
-      3.x and will be removed in the next major release.
+      legacy `:unknown_client` argument remains as a compatibility fallback
+      through 5.x and will be removed in AttestoPhoenix 6.0.
     * `:load_principal` - `(subject_id -> {:ok, principal} | {:error,
       :not_found})`. Resolves the subject/principal during protected-resource
       authentication.
@@ -2132,14 +2132,18 @@ defmodule AttestoPhoenix.Config do
   # `:delivery_modes` are the advertised + enforced
   # `backchannel_token_delivery_modes_supported`. Poll and ping are implemented;
   # push is rejected at boot because this package has no push deliverer (and the
-  # FAPI-CIBA profile forbids push in any case, §5.2.1). `:require_signed_request`
-  # (FAPI-CIBA §5.2.2: signed authentication requests are mandatory) and
-  # `:request_signing_algs` bound the accepted `request` JWTs. As with client
+  # FAPI-CIBA profile forbids push in any case). FAPI-CIBA Draft 04 requires
+  # authorization servers to accept unsigned requests unless another FAPI 2.0
+  # profile requires signatures, so `:require_signed_request` defaults to
+  # `false`. Set it to `true` for such a stricter profile. `:request_signing_algs`
+  # bounds accepted optional or required `request` JWTs. As with client
   # assertions, `:enforce_fapi_alg_policy` defaults to true when that list is
   # omitted and false when the host supplies an explicit non-FAPI list.
+  # `:login_hint_token_types_supported` advertises the ecosystem-specific
+  # token types accepted by this endpoint (FAPI-CIBA Draft 04 §4.3).
   # `:expires_in_seconds` / `:max_expires_in_seconds` / `:interval_seconds` are
   # the §7.3 `expires_in` / clamp / `interval`. Off by default.
-  @fapi_ciba_signing_algs ["PS256", "ES256"]
+  @fapi_ciba_signing_algs Attesto.SigningAlg.fapi_algs()
 
   @ciba_defaults [
     enabled: false,
@@ -2147,8 +2151,9 @@ defmodule AttestoPhoenix.Config do
     expires_in_seconds: 120,
     max_expires_in_seconds: 600,
     interval_seconds: 5,
-    require_signed_request: true,
-    request_signing_algs: @fapi_ciba_signing_algs,
+    require_signed_request: false,
+    request_signing_algs: ["PS256", "ES256"],
+    login_hint_token_types_supported: [],
     binding_message_max_length: 128,
     require_binding_message: false,
     user_code_parameter_supported: false
@@ -2365,11 +2370,11 @@ defmodule AttestoPhoenix.Config do
   def table_prefix(%Plug.Conn{} = conn), do: conn |> resolve!() |> table_prefix()
 
   @doc "Resolve the public PostgreSQL schema prefix from a validated config."
-  @deprecated "Use table_prefix/0; schema_prefix/0 will be removed in AttestoPhoenix 5.0"
+  @deprecated "Use table_prefix/0; schema_prefix/0 will be removed in AttestoPhoenix 6.0"
   @spec schema_prefix() :: String.t() | nil
   def schema_prefix, do: table_prefix()
 
-  @deprecated "Use table_prefix/1; schema_prefix/1 will be removed in AttestoPhoenix 5.0"
+  @deprecated "Use table_prefix/1; schema_prefix/1 will be removed in AttestoPhoenix 6.0"
   @spec schema_prefix(t() | Plug.Conn.t()) :: String.t() | nil
   def schema_prefix(%__MODULE__{} = config), do: table_prefix(config)
 
@@ -2948,8 +2953,11 @@ defmodule AttestoPhoenix.Config do
   `:client_ciba_registration` callback (or the `AttestoPhoenix.ClientStore`
   behaviour), as a map with `:token_delivery_mode` (`:poll` | `:ping` | `:push`),
   `:client_notification_endpoint`, `:request_signing_alg`, and
-  `:user_code_parameter`. A client the host does not register for CIBA resolves
-  to `%{}` (the core then treats it as `unauthorized_client`).
+  `:user_code_parameter`. A non-nil `:request_signing_alg` requires every
+  request from that client to be signed with exactly that algorithm; when it
+  is absent or `nil`, signed requests are rejected. A client the host does not
+  register for CIBA resolves to `%{}` (the core then treats it as
+  `unauthorized_client`).
   """
   @spec client_ciba_registration(t(), term()) :: map()
   def client_ciba_registration(%__MODULE__{} = config, client) do
@@ -4692,7 +4700,7 @@ defmodule AttestoPhoenix.Config do
                 "the library cannot identify the end-user a backchannel request names. Or disable CIBA."
       end
 
-      if Keyword.get(ciba(config), :require_signed_request, true) == true and
+      if Keyword.get(ciba(config), :require_signed_request, false) == true and
            is_nil(config.replay_check) do
         raise ArgumentError,
               "AttestoPhoenix.Config: :replay_check is required when CIBA signed authentication " <>
@@ -4701,6 +4709,19 @@ defmodule AttestoPhoenix.Config do
                 "cluster-safe atomic replay boundary, or explicitly configure and supervise a " <>
                 "single-node implementation."
       end
+    end
+
+    validate_ciba_login_hint_token_types!(config)
+  end
+
+  defp validate_ciba_login_hint_token_types!(config) do
+    types = Keyword.get(ciba(config), :login_hint_token_types_supported, [])
+
+    if not Attesto.CIBA.valid_login_hint_token_types?(types) do
+      raise ArgumentError,
+            "AttestoPhoenix.Config: ciba: [:login_hint_token_types_supported] must be a " <>
+              "duplicate-free list of at most 64 non-empty control-free UTF-8 strings, " <>
+              "each at most 128 bytes"
     end
   end
 

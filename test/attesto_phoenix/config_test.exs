@@ -2109,11 +2109,14 @@ defmodule AttestoPhoenix.ConfigTest do
       end
     end
 
-    test "an enforced CIBA list is limited to the FAPI-CIBA PS256/ES256 set" do
-      for alg <- ["EdDSA", "Ed448"] do
-        assert_raise ArgumentError, ~r/ciba: \[:request_signing_algs\].*outside.*FAPI-CIBA/s, fn ->
-          config(ciba: [request_signing_algs: [alg], enforce_fapi_alg_policy: true])
-        end
+    test "an enforced CIBA list accepts FAPI 2 Edwards algorithms and rejects Ed448" do
+      for alg <- ["EdDSA", "Ed25519"] do
+        assert %Config{} =
+                 config(ciba: [request_signing_algs: [alg], enforce_fapi_alg_policy: true])
+      end
+
+      assert_raise ArgumentError, ~r/ciba: \[:request_signing_algs\].*outside.*FAPI-CIBA/s, fn ->
+        config(ciba: [request_signing_algs: ["Ed448"], enforce_fapi_alg_policy: true])
       end
     end
   end
@@ -2408,13 +2411,51 @@ defmodule AttestoPhoenix.ConfigTest do
                )
     end
 
-    test "allows an explicitly unsigned CIBA profile without replay storage" do
+    test "defaults to the unsigned FAPI-CIBA Draft 04 profile without replay storage" do
+      cfg =
+        config(
+          ciba: [enabled: true],
+          ciba_store: EmptyModule,
+          authenticate_ciba_user: fn _request -> {:error, :not_found} end
+        )
+
+      assert %Config{} = cfg
+      assert Config.ciba(cfg)[:require_signed_request] == false
+      assert Config.ciba(cfg)[:login_hint_token_types_supported] == []
+    end
+
+    test "validates advertised CIBA login hint token types" do
+      base = [
+        ciba_store: EmptyModule,
+        authenticate_ciba_user: fn _request -> {:error, :not_found} end
+      ]
+
       assert %Config{} =
                config(
-                 ciba: [enabled: true, require_signed_request: false],
-                 ciba_store: EmptyModule,
-                 authenticate_ciba_user: fn _request -> {:error, :not_found} end
+                 base ++
+                   [ciba: [enabled: true, login_hint_token_types_supported: ["urn:example:login-hint-token"]]]
                )
+
+      for invalid <- [
+            nil,
+            "urn:example:type",
+            [""],
+            [123],
+            [<<255>>],
+            ["urn:example:a" | "improper-tail"],
+            ["a", "a"],
+            ["line\nbreak"],
+            [String.duplicate("a", 129)],
+            Enum.map(1..65, &"t#{&1}")
+          ] do
+        assert_raise ArgumentError, ~r/login_hint_token_types_supported/, fn ->
+          config(base ++ [ciba: [enabled: true, login_hint_token_types_supported: invalid]])
+        end
+      end
+
+      assert_raise ArgumentError, ~r/login_hint_token_types_supported/, fn ->
+        config(ciba: [enabled: false, login_hint_token_types_supported: ["line\nbreak"]])
+      end
     end
 
     test "validates every configured replay callback before serving requests" do

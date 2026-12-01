@@ -2,9 +2,46 @@
 
 All notable changes to this project are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Public
-functions and behaviour contracts remain compatible within 4.x where security
+functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
+
+## [5.0.0] - 2026-12-01
+
+Requires `attesto >= 2.33.0 and < 3.0.0`.
+
+### Breaking
+
+- CIBA now defaults `:require_signed_request` to `false`, as FAPI-CIBA Draft
+  04 requires authorization servers to support unsigned backchannel requests
+  unless another FAPI 2.0 profile requires signatures. A deployment whose
+  profile mandates signed requests must set
+  `ciba: [require_signed_request: true]`; that setting still requires a shared
+  atomic `:replay_check`. Optional signed requests continue to fail closed
+  without replay storage.
+- Hosts with signed CIBA clients must return the registered
+  `:request_signing_alg` from `client_ciba_registration/1`. A non-nil value
+  requires signed requests using exactly that algorithm; an absent or `nil`
+  value rejects signed requests. This closes unsigned downgrade and
+  unregistered-signature paths that earlier releases accepted.
+
+### Changed
+
+- Compatibility entry points deprecated in 4.x remain available through 5.x;
+  their warnings now consistently schedule removal for 6.0. This keeps the
+  5.0 break focused on the documented CIBA policy correction.
+
+### Added
+
+- `ciba: [login_hint_token_types_supported: [...]]` advertises
+  `backchannel_endpoint_login_hint_token_types_supported` in both authorization
+  server and OpenID Provider metadata. Values are bounded, unique,
+  control-free UTF-8 strings.
+- Dynamic registration validates and preserves the FAPI-CIBA Draft 04
+  `backchannel_endpoint_login_hint_token_types` client metadata array and
+  rejects types outside the server's advertised catalog.
+- Signed-request algorithms are advertised only when replay storage is wired,
+  so discovery never claims a capability the request path will reject.
 
 ## [4.29.0] - 2026-12-01
 

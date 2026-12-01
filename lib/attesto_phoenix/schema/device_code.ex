@@ -123,7 +123,7 @@ defmodule AttestoPhoenix.Schema.DeviceCode do
 
   Deprecated because the Ecto store now builds this view directly.
   """
-  @deprecated "Remove in AttestoPhoenix 5.0"
+  @deprecated "to_pending_view/1 will be removed in AttestoPhoenix 6.0"
   @spec to_pending_view(t()) :: Attesto.DeviceCodeStore.pending_view()
   def to_pending_view(%__MODULE__{} = row) do
     %{

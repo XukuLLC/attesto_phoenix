@@ -305,7 +305,7 @@ defmodule AttestoPhoenix.Controller.DiscoveryControllerTest do
 
       enabled =
         host_config(
-          ciba: [enabled: true],
+          ciba: [enabled: true, login_hint_token_types_supported: ["urn:example:login-hint-token"]],
           ciba_store: StubKeystore,
           authenticate_ciba_user: fn _ -> {:ok, "user"} end
         )
@@ -313,7 +313,22 @@ defmodule AttestoPhoenix.Controller.DiscoveryControllerTest do
       on = call_show(enabled, protocol_config()) |> decode_body()
       assert on["backchannel_authentication_endpoint"] == "#{@issuer}/oauth/bc-authorize"
       assert on["backchannel_token_delivery_modes_supported"] == ["poll", "ping"]
+      assert on["backchannel_authentication_request_signing_alg_values_supported"] == ["PS256", "ES256"]
+      assert on["backchannel_endpoint_login_hint_token_types_supported"] == ["urn:example:login-hint-token"]
       assert "urn:openid:params:grant-type:ciba" in on["grant_types_supported"]
+
+      without_replay =
+        host_config(
+          ciba: [enabled: true, login_hint_token_types_supported: ["urn:example:login-hint-token"]],
+          ciba_store: StubKeystore,
+          authenticate_ciba_user: fn _ -> {:ok, "user"} end,
+          replay_check: nil
+        )
+        |> call_show(protocol_config())
+        |> decode_body()
+
+      refute Map.has_key?(without_replay, "backchannel_authentication_request_signing_alg_values_supported")
+      assert without_replay["backchannel_endpoint_login_hint_token_types_supported"] == ["urn:example:login-hint-token"]
     end
 
     test "advertises the JARM authorization signing algorithms (RFC 8414 / §5.4)" do

@@ -406,7 +406,12 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationControllerTest do
 
       host =
         host_config(
-          ciba: [enabled: true, delivery_modes: [:poll, :ping], request_signing_algs: ["PS256", "ES256"]],
+          ciba: [
+            enabled: true,
+            delivery_modes: [:poll, :ping],
+            request_signing_algs: ["PS256", "ES256"],
+            login_hint_token_types_supported: ["urn:example:login-hint-token"]
+          ],
           ciba_store: __MODULE__.StubStore,
           authenticate_ciba_user: fn _ -> {:ok, "user"} end
         )
@@ -417,7 +422,26 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationControllerTest do
       assert body["backchannel_token_delivery_modes_supported"] == ["poll", "ping"]
       assert body["backchannel_authentication_request_signing_alg_values_supported"] == ["PS256", "ES256"]
       assert body["backchannel_user_code_parameter_supported"] == false
+      assert body["backchannel_endpoint_login_hint_token_types_supported"] == ["urn:example:login-hint-token"]
       assert "urn:openid:params:grant-type:ciba" in body["grant_types_supported"]
+
+      without_replay =
+        host_config(
+          ciba: [
+            enabled: true,
+            delivery_modes: [:poll, :ping],
+            request_signing_algs: ["PS256", "ES256"],
+            login_hint_token_types_supported: ["urn:example:login-hint-token"]
+          ],
+          ciba_store: __MODULE__.StubStore,
+          authenticate_ciba_user: fn _ -> {:ok, "user"} end,
+          replay_check: nil
+        )
+        |> call_show(protocol_config())
+        |> decode_body()
+
+      refute Map.has_key?(without_replay, "backchannel_authentication_request_signing_alg_values_supported")
+      assert without_replay["backchannel_endpoint_login_hint_token_types_supported"] == ["urn:example:login-hint-token"]
     end
 
     test "omits the logout and session-management metadata when disabled" do

@@ -10,9 +10,9 @@
   {"lib/mix/tasks/attesto_phoenix.backfill_refresh_issuer.ex", :pattern_match, 1},
 
   # Manually assembled Config structs can violate declared struct field types.
-  {"lib/attesto_phoenix/config.ex", :pattern_match_cov, {4756, 8}},
-  {"lib/attesto_phoenix/config.ex", :pattern_match_cov, {5185, 8}},
-  {"lib/attesto_phoenix/config.ex", :pattern_match_cov, {6637, 7}},
+  {"lib/attesto_phoenix/config.ex", :pattern_match_cov, {4777, 8}},
+  {"lib/attesto_phoenix/config.ex", :pattern_match_cov, {5206, 8}},
+  {"lib/attesto_phoenix/config.ex", :pattern_match_cov, {6658, 7}},
 
   # Host callbacks are not constrained at runtime by their declared success type.
   {"lib/attesto_phoenix/credential_issuer.ex", :pattern_match_cov, {643, 8}},

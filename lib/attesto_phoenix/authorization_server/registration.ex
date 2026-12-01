@@ -284,6 +284,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
   @attestation_alg_metadata ~w(client_attestation_signing_alg_values_supported)
   @attestation_pop_alg_metadata ~w(client_attestation_pop_signing_alg_values_supported)
   @attestation_method_metadata ~w(client_attestation_pop_methods_supported)
+  @ciba_hint_token_type_metadata ~w(backchannel_endpoint_login_hint_token_types)
 
   # `post_logout_redirect_uris` is an array like `contacts`, but each entry is a
   # redirect target the end-session endpoint will later render into a link /
@@ -651,6 +652,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
            validate_redirect_uris(request.redirect_uris, grant_types, application_type, config),
          {:ok, scope} <- validate_scope(request.scope, config),
          {:ok, passthrough} <- validate_passthrough_metadata(metadata),
+         :ok <- validate_ciba_hint_token_types(passthrough, config),
          :ok <- validate_key_source_metadata(passthrough),
          :ok <- validate_method_metadata(auth_method, passthrough, config),
          :ok <- validate_frontchannel_logout_origin(passthrough, redirect_uris),
@@ -772,6 +774,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
       Enum.map(@attestation_alg_metadata, &{&1, :attestation_algs}) ++
       Enum.map(@attestation_pop_alg_metadata, &{&1, :attestation_pop_algs}) ++
       Enum.map(@attestation_method_metadata, &{&1, :capability_strings}) ++
+      Enum.map(@ciba_hint_token_type_metadata, &{&1, :ciba_hint_token_types}) ++
       Enum.map(@string_array_metadata, &{&1, :string_array}) ++
       Enum.map(@redirect_uri_array_metadata, &{&1, :redirect_uri_array}) ++
       [{"jwks", :jwks}] ++
@@ -856,6 +859,18 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
     end
   end
 
+  defp validate_passthrough_value(key, :ciba_hint_token_types, value) do
+    if Attesto.CIBA.valid_login_hint_token_types?(value) do
+      {:ok, value}
+    else
+      {:error,
+       error(
+         @error_invalid_client_metadata,
+         "#{key} must be a duplicate-free array of bounded non-empty strings (FAPI-CIBA Draft 04 §4.3)"
+       )}
+    end
+  end
+
   defp validate_passthrough_value(_key, :string_array, value) when is_list(value) do
     if bounded_string_list?(value, @max_metadata_collection_entries, @max_contact_bytes) do
       {:ok, value}
@@ -911,6 +926,29 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
 
   defp validate_passthrough_value(key, :boolean, _value) do
     {:error, error(@error_invalid_client_metadata, "#{key} must be a boolean")}
+  end
+
+  defp validate_ciba_hint_token_types(passthrough, config) do
+    case Map.get(passthrough, "backchannel_endpoint_login_hint_token_types") do
+      nil ->
+        :ok
+
+      [] ->
+        :ok
+
+      requested ->
+        supported = Keyword.get(Config.ciba(config), :login_hint_token_types_supported, [])
+
+        if Config.ciba_enabled?(config) and Enum.all?(requested, &(&1 in supported)) do
+          :ok
+        else
+          {:error,
+           error(
+             @error_invalid_client_metadata,
+             "backchannel_endpoint_login_hint_token_types contains an unsupported value"
+           )}
+        end
+    end
   end
 
   defp bounded_text?(value, max_bytes) when is_binary(value) and value != "" and byte_size(value) <= max_bytes do

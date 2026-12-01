@@ -126,6 +126,7 @@ authorization server, use `attesto_phoenix`.
 ## Contents
 
 - [Installation](#installation)
+- [AttestoPhoenix 5.0 upgrade guide](guides/upgrade_5_0.md)
 - [Upgrading to 4.22](#upgrading-to-422)
 - [Upgrading to 4.5](#upgrading-to-45)
 - [Upgrading to 4.3](#upgrading-to-43)
@@ -152,12 +153,12 @@ Add `attesto_phoenix` to your dependencies:
 ```elixir
 def deps do
   [
-    {:attesto_phoenix, "~> 4.28"}
+    {:attesto_phoenix, "~> 5.0"}
   ]
 end
 ```
 
-Requires `attesto >= 2.32.0 and < 3.0.0`.
+Requires `attesto >= 2.33.0 and < 3.0.0`.
 
 For `prompt=login`, the authentication callback must return `auth_time` at or
 later than `auth_opts.parked_at` on an interaction resume. Fresh requests allow
@@ -215,7 +216,7 @@ not a runtime dependency of this package:
 ```elixir
 def deps do
   [
-    {:attesto_phoenix, "~> 4.28"},
+    {:attesto_phoenix, "~> 5.0"},
     {:igniter, "~> 0.6", only: [:dev], runtime: false}
   ]
 end
@@ -1928,21 +1929,30 @@ automatically. The client calls `POST /oauth/bc-authorize` to start a
 flow the user approves out of band on their own phone, then collects the tokens
 at the token endpoint: in `poll` mode the client polls until the user approves,
 and in `ping` mode the AS calls the client's notification endpoint when the
-tokens are ready. Signed authentication requests follow the FAPI-CIBA profile.
+tokens are ready. FAPI-CIBA Draft 04 requires authorization servers to accept
+unsigned backchannel authentication requests unless another FAPI 2.0 profile
+requires signatures, so unsigned requests are the default. Optional signed
+requests retain the FAPI-CIBA algorithm and lifetime policy.
 RSA signatures on CIBA requests require a modulus of at least 2048 bits under
-every algorithm policy. The default FAPI-CIBA list is `PS256` and `ES256`.
+every algorithm policy. The default FAPI-CIBA list is the FAPI 1.0/FAPI 2.0
+common subset `PS256` and `ES256`. An enforced list may also select legacy
+`EdDSA` over Ed25519 or RFC 9864 `Ed25519`, as inherited from FAPI 2.0.
 An explicit `ciba: [request_signing_algs: ...]` list selects a non-FAPI policy
 unless paired with `enforce_fapi_alg_policy: true`. An enforced FAPI-CIBA list
-is limited to `PS256` and `ES256`, as required by the profile.
-Because signed CIBA request JWTs carry replay-sensitive `jti` values, enabling
-the default signed-request policy also requires an explicit atomic
-`:replay_check`; the installer configures the cluster-safe Ecto implementation.
+is limited to `Attesto.SigningAlg.fapi_algs/0`.
+Because signed CIBA request JWTs carry replay-sensitive `jti` values, a policy
+that sets `ciba: [require_signed_request: true]` also requires an explicit
+atomic `:replay_check`; the installer configures the cluster-safe Ecto
+implementation.
 The stored replay identity is a fixed-length digest scoped to the authenticated
 client, not the raw `jti`.
-An intentionally unsigned generic profile may opt out with
-`ciba: [enabled: true, require_signed_request: false]`; if that profile accepts
-an optional signed request, the request is still rejected unless a replay
-callback is configured.
+An optional signed request is rejected unless a replay callback is configured;
+plain requests remain available. Set
+`ciba: [login_hint_token_types_supported: [...]]` to advertise the
+ecosystem-specific FAPI-CIBA Draft 04 types accepted in `login_hint_token`.
+Dynamic registration accepts the corresponding
+`backchannel_endpoint_login_hint_token_types` array and carries it to the host
+store.
 
 ### Device Authorization Grant (RFC 8628)
 
@@ -2428,6 +2438,8 @@ full walkthrough and the tunnel-vs-mkcert tradeoff.
 
 ## Guides and examples
 
+- [Upgrading to 5.0](guides/upgrade_5_0.md) - adopt the FAPI-CIBA Draft 04
+  unsigned-request default and coordinate Attesto 2.33.0.
 - [Upgrading to 4.0](guides/upgrade_4_0.md) - update the deferred-credential
   callback, coordinate Attesto 2.4.0, and apply missing migration milestones.
 - [Example configurations](guides/examples.md) - confidential and public-client

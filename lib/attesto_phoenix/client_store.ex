@@ -61,11 +61,11 @@ defmodule AttestoPhoenix.ClientStore do
   completing the work.
 
   This optional callback lets `verify_client_secret/2` accept only the host's
-  client type. When absent, AttestoPhoenix retains its 3.x compatibility call
+  client type. When absent, AttestoPhoenix retains its legacy compatibility call
   to `verify_client_secret(:unknown_client, presented_secret)`, catches callback
   failures, and returns the same generic `invalid_client` response. That
-  sentinel fallback is deprecated and will be removed in the next major
-  release.
+  sentinel fallback is deprecated, remains through 5.x, and will be removed in
+  AttestoPhoenix 6.0.
   """
   @callback verify_dummy_client_secret(presented_secret :: String.t()) :: boolean()
 
@@ -263,7 +263,10 @@ defmodule AttestoPhoenix.ClientStore do
   `backchannel_client_notification_endpoint`), `:request_signing_alg` (the
   registered `backchannel_authentication_request_signing_alg`), and
   `:user_code_parameter` (the `backchannel_user_code_parameter` boolean). A
-  client not registered for CIBA returns `%{}` (or `nil`), which the backchannel
+  non-nil `:request_signing_alg` requires every request from that client to be
+  signed with exactly that algorithm; when it is absent or `nil`, signed
+  requests are rejected. A client not registered for CIBA returns `%{}` (or
+  `nil`), which the backchannel
   authentication endpoint treats as `unauthorized_client`.
   """
   @callback client_ciba_registration(client()) :: map() | nil

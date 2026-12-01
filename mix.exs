@@ -22,10 +22,10 @@ defmodule AttestoPhoenix.MixProject do
   alias AttestoPhoenix.Store.PAR.ETS
   alias AttestoPhoenix.Store.Sweeper
 
-  @version "4.29.0"
+  @version "5.0.0"
   @url "https://github.com/XukuLLC/attesto_phoenix"
   @maintainers ["Neil Berkman"]
-  @attesto_requirement ">= 2.32.0 and < 3.0.0"
+  @attesto_requirement ">= 2.33.0 and < 3.0.0"
   @hex_package_tasks ["hex.build", "hex.publish"]
 
   def project do
@@ -76,8 +76,8 @@ defmodule AttestoPhoenix.MixProject do
   # Hex requirement even when a developer's shell exports a path opt-in. This
   # also makes the generated package metadata the release contract every time.
   #
-  # Attesto 2.32.0 supplies the shared authorization-server metadata candidate
-  # ordering used by JWT-bearer issuer discovery.
+  # Attesto 2.33.0 supplies shared FAPI-CIBA Draft 04 login-hint-token
+  # validation and bidirectional registered request-signing enforcement.
   defp attesto_dep do
     source_path = System.get_env("ATTESTO_SOURCE_PATH")
 
@@ -219,6 +219,7 @@ defmodule AttestoPhoenix.MixProject do
       ],
       extras: [
         "README.md",
+        "guides/upgrade_5_0.md",
         "guides/upgrade_4_0.md",
         "guides/upgrade_3_0_schema_prefix.md",
         "guides/upgrade_3_4_1_security.md",

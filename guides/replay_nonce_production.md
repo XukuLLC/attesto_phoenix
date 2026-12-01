@@ -35,8 +35,8 @@ Wire a shared store that every node reads and writes:
     signed CIBA authentication-request `jti`. A CIBA configuration that
     requires signed requests fails when `AttestoPhoenix.Config` is constructed
     without this boundary. An optional signed request also fails closed at
-    runtime when the callback is absent; plain requests in an explicitly
-    unsigned profile remain available.
+    runtime when the callback is absent; plain requests under the default
+    unsigned policy remain available.
 
     When upgrading from `2.14.0`, do not mix old and new nodes while signed
     CIBA requests remain live. Drain the old nodes and wait until every signed

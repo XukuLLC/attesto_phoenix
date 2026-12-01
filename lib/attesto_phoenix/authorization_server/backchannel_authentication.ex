@@ -13,10 +13,10 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
   2. stripping the client-authentication parameters so a signed authentication
      request (§7.1.1) stands alone;
   3. validating the request via `Attesto.CIBA.Request.validate/3` (scope, the
-     exactly-one-hint rule, `binding_message`, and - for FAPI-CIBA - the
-     mandatory signed `request` JWT against the client's JWKS);
-  4. guarding every required signed request's `jti` against replay through the
-     host's explicit `:replay_check` seam (FAPI-CIBA §5.2.2);
+     exactly-one-hint rule, `binding_message`, and any optional or required
+     signed `request` JWT against the client's JWKS);
+  4. guarding every signed request's `jti` against replay through the host's
+     explicit `:replay_check` seam (FAPI-CIBA Draft 04 §4.1.1);
   5. resolving the request's hint to an end-user through the host
      `:authenticate_ciba_user` callback (CIBA §7.1: the user is identified
      BEFORE the acknowledgement is returned) - which also verifies any
@@ -28,7 +28,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
 
   The thin `AttestoPhoenix.Controller.BackchannelAuthenticationController` parses
   the request off the `Plug.Conn`, authenticates the client (confidential only,
-  FAPI-CIBA §5.2.2), lifts the conn facts into a `%Request{}` of plain data, and
+  FAPI-CIBA Draft 04 §4.1.1), lifts the conn facts into a `%Request{}` of plain data, and
   calls `request/2`. Every grant decision lives here or in the core.
   """
 
@@ -119,7 +119,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
 
   defp client_jwks(config, client), do: ClientIdMetadata.client_jwks_value(config, client)
 
-  # CIBA Core §4 / FAPI-CIBA §5.2.1: a client may redeem only through a delivery
+  # CIBA Core §4 / FAPI-CIBA Draft 04 §4.1.1: a client may redeem only through a delivery
   # mode this OP advertises (`ciba: [delivery_modes: ...]`, which FAPI-CIBA
   # keeps to `[:poll, :ping]`). A client whose registered
   # `backchannel_token_delivery_mode` is not advertised is not authorized for
@@ -140,7 +140,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
 
     validate_opts = [
       issuer: config.issuer,
-      require_signed_request: Keyword.get(opts, :require_signed_request, true),
+      require_signed_request: Keyword.get(opts, :require_signed_request, false),
       accepted_algs: Keyword.get(opts, :request_signing_algs, ["PS256", "ES256"]),
       enforce_fapi_alg_policy: Keyword.get(opts, :enforce_fapi_alg_policy, true),
       binding_message_max_length: Keyword.get(opts, :binding_message_max_length, 128),
@@ -207,7 +207,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
     end
   end
 
-  # FAPI-CIBA §5.2.2 replay defense: the core verifies a signed request's `jti`
+  # FAPI-CIBA Draft 04 §4.1.1 replay defense: the core verifies a signed request's `jti`
   # / `exp` but is stateless by design, so the host MUST reject a repeated
   # `jti` within the request's lifetime. Record a fixed-length digest of the
   # authenticated client identifier and verified `request_jti` (namespaced so

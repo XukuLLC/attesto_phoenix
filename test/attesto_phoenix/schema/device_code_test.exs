@@ -76,7 +76,7 @@ defmodule AttestoPhoenix.Schema.DeviceCodeTest do
     assert entry.data.resource == nil
   end
 
-  test "keeps the deprecated pending view compatible through 4.x" do
+  test "keeps the deprecated pending view compatible through 5.x" do
     row = DeviceCode.from_record(record()) |> Ecto.Changeset.apply_changes()
     module = Module.concat(["AttestoPhoenix", "Schema", "DeviceCode"])
 

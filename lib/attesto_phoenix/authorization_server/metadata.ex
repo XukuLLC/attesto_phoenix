@@ -74,6 +74,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Metadata do
       "backchannel_user_code_parameter_supported",
       backchannel_user_code_parameter_supported(config)
     )
+    |> MapParams.put_optional(
+      "backchannel_endpoint_login_hint_token_types_supported",
+      backchannel_endpoint_login_hint_token_types_supported(config)
+    )
     |> MapParams.put_optional("end_session_endpoint", end_session_endpoint(config))
     |> MapParams.put_optional("backchannel_logout_supported", backchannel_logout_supported(config))
     |> MapParams.put_optional("backchannel_logout_session_supported", backchannel_logout_session_supported(config))
@@ -181,11 +185,17 @@ defmodule AttestoPhoenix.AuthorizationServer.Metadata do
   end
 
   defp backchannel_authentication_request_signing_alg_values_supported(%Config{} = config) do
-    if Config.ciba_enabled?(config), do: Keyword.get(Config.ciba(config), :request_signing_algs)
+    if Config.ciba_enabled?(config) and not is_nil(config.replay_check),
+      do: Keyword.get(Config.ciba(config), :request_signing_algs)
   end
 
   defp backchannel_user_code_parameter_supported(%Config{} = config) do
     if Config.ciba_enabled?(config), do: Keyword.get(Config.ciba(config), :user_code_parameter_supported, false)
+  end
+
+  defp backchannel_endpoint_login_hint_token_types_supported(%Config{} = config) do
+    types = Keyword.get(Config.ciba(config), :login_hint_token_types_supported, [])
+    if Config.ciba_enabled?(config) and types != [], do: types
   end
 
   defp end_session_endpoint(%Config{} = config) do

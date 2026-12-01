@@ -49,7 +49,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthenticationTest do
       authenticate_ciba_user: fn _request -> {:ok, "user:alice"} end,
       ciba_store: Store,
       replay_check: fn _key, _ttl -> :ok end,
-      ciba: [enabled: true, require_signed_request: false]
+      ciba: [enabled: true]
     ]
     |> Keyword.merge(overrides)
     |> Config.new()
@@ -89,6 +89,21 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthenticationTest do
       # The bound request is redeemable (pending) at the token endpoint.
       assert {:error, :authorization_pending} =
                CIBA.redeem(Store, ack.auth_req_id, %{client_id: "cli-1"}, [])
+    end
+
+    test "the default unsigned policy works without replay storage" do
+      config = config(replay_check: nil)
+
+      assert {:ok, %{auth_req_id: auth_req_id}} =
+               BackchannelAuthentication.request(
+                 config,
+                 request(poll_client(), %{
+                   "scope" => "openid",
+                   "login_hint" => "alice@example.test"
+                 })
+               )
+
+      assert is_binary(auth_req_id)
     end
 
     test "authorizes and persists a direct RFC 8707 resource request for the client" do
@@ -504,7 +519,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthenticationTest do
     end
   end
 
-  describe "request/2 signed authentication request (§7.1.1, FAPI-CIBA §5.2.2)" do
+  describe "request/2 signed authentication request (§7.1.1, FAPI-CIBA Draft 04 §4.1.1)" do
     test "accepts a valid ES256-signed request and rejects an unsigned one when required" do
       {jwk, pub_map} = es256_key()
 
@@ -701,7 +716,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthenticationTest do
         ciba: %{token_delivery_mode: :poll, request_signing_alg: "ES256"}
       }
 
-      config = config(ciba: [enabled: true, require_signed_request: false], replay_check: nil)
+      config = config(ciba: [enabled: true], replay_check: nil)
       request = request(client, %{"request" => signed_request(jwk, signed_claims())})
 
       assert {:error, %OAuthError{error: :invalid_request}} =
@@ -775,16 +790,18 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthenticationTest do
       jwt = signed_request(jwk, signed_claims(), "EdDSA")
       request = request(client, %{"request" => jwt})
 
-      assert_raise ArgumentError, ~r/outside the enforced FAPI-CIBA signing algorithm set/, fn ->
-        config(
-          ciba: [
-            enabled: true,
-            require_signed_request: true,
-            request_signing_algs: ["EdDSA"],
-            enforce_fapi_alg_policy: true
-          ]
-        )
-      end
+      assert {:error, %OAuthError{error: :invalid_request}} =
+               BackchannelAuthentication.request(
+                 config(
+                   ciba: [
+                     enabled: true,
+                     require_signed_request: true,
+                     request_signing_algs: ["EdDSA"],
+                     enforce_fapi_alg_policy: true
+                   ]
+                 ),
+                 request
+               )
 
       assert {:ok, _ack} =
                BackchannelAuthentication.request(

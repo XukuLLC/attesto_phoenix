@@ -142,7 +142,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # possession of the input token alone cannot yield a new token
   # (RFC 8693 §§2.1 and 4). In CIBA, authenticate the same confidential client
   # that initiated the backchannel request before returning its tokens
-  # (CIBA Core §§7.1 and 10.1 and FAPI-CIBA §5.2.2).
+  # (CIBA Core §§7.1 and 10.1 and FAPI-CIBA Draft 04 §4.1.1).
   @confidential_only_grants ["client_credentials", @grant_token_exchange, @grant_ciba]
 
   # OIDC Core §3.1.2.1 / §11: the scope values that trigger ID-Token issuance
@@ -1326,7 +1326,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
       client_id when is_binary(client_id) and client_id != "" ->
         opts =
           [access_token: response.access_token]
-          # FAPI-CIBA §5.2.2: `acr` REQUIRED in the ID Token when the client
+          # FAPI-CIBA Draft 04 §4.1.1: `acr` REQUIRED in the ID Token when the client
           # requested `acr_values` (the approval recorded the satisfied value).
           |> put_optional_kw(:acr, valid_acr(grant.acr))
           |> put_optional_kw(:auth_time, valid_auth_time(grant.auth_time))
