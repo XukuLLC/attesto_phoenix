@@ -25,7 +25,8 @@ defmodule AttestoPhoenix.ConsentGrant do
 
   The existing flow can still carry the token back as a `consent_grant`
   parameter alongside the original authorization parameters. Mint with
-  `binding_from_params(params, subject, scope: request.scope)`, then have
+  `binding_from_params(params, subject, scope: request.scope, resource: request.resource)`,
+  then have
   `:consent` read `conn.params["consent_grant"]` and consume it against
   `binding(request, subject.subject)`. This starts a fresh authorization
   request, including a fresh `prompt=login` check (OIDC Core §3.1.2.1,
@@ -127,8 +128,8 @@ defmodule AttestoPhoenix.ConsentGrant do
   already-decoded list. Unknown params are ignored. Malformed values raise `ArgumentError`; callers
   handling untrusted data without an existing validation boundary should use
   `safe_binding_from_params/3`. For the equivalent validated request,
-  `binding_hash(binding_from_params(params, subject, scope: request.scope)) ==
-  binding_hash(binding(request, subject))`.
+  `binding_hash(binding_from_params(params, subject, scope: request.scope,
+  resource: request.resource)) == binding_hash(binding(request, subject))`.
 
   ## The effective scope
 
@@ -140,6 +141,14 @@ defmodule AttestoPhoenix.ConsentGrant do
   `request.scope` in the `:consent` callback, as the `:scope` option. When
   `:scope` is given it replaces the `scope` parameter; it is a list of scope
   strings or a space-delimited string.
+
+  ## The bound resource
+
+  Likewise, `binding/2` hashes the validated request's `resource`, which is
+  the host's `resource_indicators: [default_resources_for: ...]` choice when
+  the request named no resource. Pass `request.resource` as the `:resource`
+  option; when given it replaces the `resource` parameter and is a list of
+  resource strings or a single string.
   """
   @spec binding_from_params(map(), String.t(), keyword()) :: binding()
   def binding_from_params(params, subject, opts \\ []) when is_map(params) and is_binary(subject) do
@@ -154,7 +163,8 @@ defmodule AttestoPhoenix.ConsentGrant do
 
   Returns `{:error, :invalid_binding}` for an invalid required scalar, set,
   claims object, authorization details array, DPoP thumbprint value, or nested
-  JSON value. Takes the same `:scope` option as `binding_from_params/3`.
+  JSON value. Takes the same `:scope` and `:resource` options as
+  `binding_from_params/3`.
   """
   @spec safe_binding_from_params(map(), String.t(), keyword()) ::
           {:ok, binding()} | {:error, :invalid_binding}
@@ -163,6 +173,7 @@ defmodule AttestoPhoenix.ConsentGrant do
   def safe_binding_from_params(params, subject, opts) when is_map(params) and is_binary(subject) and is_list(opts) do
     with :ok <- validate_required_string(subject),
          {:ok, params} <- put_effective_scope(params, opts),
+         {:ok, params} <- put_bound_resource(params, opts),
          {:ok, source} <- safe_params_binding_source(params),
          {:ok, binding} <- validate_binding(canonical_binding(source, subject)) do
       {:ok, binding}
@@ -186,6 +197,26 @@ defmodule AttestoPhoenix.ConsentGrant do
       {:ok, scope} when is_list(scope) ->
         if Enum.all?(scope, &(is_binary(&1) and &1 != "" and not String.contains?(&1, " "))),
           do: {:ok, Map.put(params, "scope", Enum.join(scope, " "))},
+          else: {:error, :invalid_binding}
+
+      {:ok, _other} ->
+        {:error, :invalid_binding}
+    end
+  end
+
+  # The `:resource` option replaces the raw parameter with the resource set the
+  # request was bound to, which a host default may have chosen.
+  defp put_bound_resource(params, opts) do
+    case Keyword.fetch(opts, :resource) do
+      :error ->
+        {:ok, params}
+
+      {:ok, resource} when is_binary(resource) and resource != "" ->
+        {:ok, Map.put(params, "resource", resource)}
+
+      {:ok, resource} when is_list(resource) ->
+        if Enum.all?(resource, &(is_binary(&1) and &1 != "")),
+          do: {:ok, Map.put(params, "resource", resource)},
           else: {:error, :invalid_binding}
 
       {:ok, _other} ->

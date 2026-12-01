@@ -151,6 +151,117 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorizationTest do
     assert {:ok, %{resource: [^resource]}} = DeviceCode.lookup(Store, response.user_code)
   end
 
+  describe "default resource for a request naming none (resource_indicators :default_resources_for)" do
+    @default_resource "https://api.example.com/mcp/reports"
+
+    defp default_resource_config(default_fun, extra \\ []) do
+      test_pid = self()
+
+      config(
+        Keyword.merge(
+          [
+            authorize_scope: fn _client, requested ->
+              send(test_pid, {:scope_policy, requested})
+              {:ok, if(requested == [], do: ["reports"], else: requested)}
+            end,
+            resource_indicators: [allowed_resources: [@default_resource], default_resources_for: default_fun]
+          ],
+          extra
+        )
+      )
+    end
+
+    test "binds the default chosen from the policy's scope while the requested scope stays bound" do
+      test_pid = self()
+
+      config =
+        default_resource_config(fn client, scope ->
+          send(test_pid, {:default_resources_for, client, scope})
+          [@default_resource]
+        end)
+
+      assert {:ok, response} = DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{}))
+      assert {:ok, view} = DeviceCode.lookup(Store, response.user_code)
+
+      assert view.resource == [@default_resource]
+      assert view.scope == []
+      assert_received {:scope_policy, []}
+      assert_received {:default_resources_for, %{id: "cli-1"}, ["reports"]}
+    end
+
+    test "a default the client may not target is invalid_target and nothing is issued" do
+      config = default_resource_config(fn _client, _scope -> ["https://evil.example/api"] end)
+
+      assert {:error, %OAuthError{error: :invalid_target}} =
+               DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+
+      assert :ets.info(Store, :size) == 0
+    end
+
+    test "a malformed default is invalid_target and nothing is issued" do
+      config = default_resource_config(fn _client, _scope -> ["not a uri"] end)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, %OAuthError{error: :invalid_target}} =
+                 DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+      end)
+
+      assert :ets.info(Store, :size) == 0
+    end
+
+    test "a callback that breaks its return contract raises" do
+      config = default_resource_config(fn _client, _scope -> :reports end)
+
+      assert_raise RuntimeError, ~r/violated its return contract/, fn ->
+        DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+      end
+    end
+
+    test "an explicit resource wins and neither the policy nor the callback runs here" do
+      test_pid = self()
+
+      config =
+        default_resource_config(fn _client, _scope ->
+          send(test_pid, :default_resources_for)
+          ["https://evil.example/api"]
+        end)
+
+      params = %{"scope" => "read", "resource" => @default_resource}
+      assert {:ok, response} = DeviceAuthorization.request(config, request(%{id: "cli-1"}, params))
+      assert {:ok, %{resource: [@default_resource]}} = DeviceCode.lookup(Store, response.user_code)
+      refute_received :default_resources_for
+      refute_received {:scope_policy, _}
+    end
+
+    test "a scope refusal while choosing the default is invalid_scope" do
+      config =
+        default_resource_config(fn _client, _scope -> [@default_resource] end,
+          authorize_scope: fn _client, _requested -> {:error, :invalid_scope} end
+        )
+
+      assert {:error, %OAuthError{error: :invalid_scope}} =
+               DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+
+      assert :ets.info(Store, :size) == 0
+    end
+
+    test "without the callback the scope policy does not run and no resource is bound" do
+      test_pid = self()
+
+      config =
+        config(
+          authorize_scope: fn _client, requested ->
+            send(test_pid, {:scope_policy, requested})
+            {:ok, requested}
+          end
+        )
+
+      assert {:ok, response} = DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+      assert {:ok, %{resource: []}} = DeviceCode.lookup(Store, response.user_code)
+      refute_received {:scope_policy, _}
+    end
+  end
+
   test "a public client without a DPoP proof is rejected (security)" do
     config = config()
     req = request(%{id: "cli-pub"}, %{"scope" => "read"}, client_auth_method: :none)

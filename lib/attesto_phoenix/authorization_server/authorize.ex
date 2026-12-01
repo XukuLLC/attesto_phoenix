@@ -24,6 +24,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Authorize do
 
   alias AttestoPhoenix.AuthorizationServer.{
     Continuation,
+    DefaultResource,
     RequestPolicy,
     ScopeAuthorization
   }
@@ -80,6 +81,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Authorize do
          {:ok, request} <- validate_request(config, client, resolved_params, par_resolved?),
          :ok <- check_resumed_client(resumed_parked, request),
          {:ok, request} <- authorize_scope(config, client, request),
+         {:ok, request} <- default_resource(config, client, request),
          require_nonce? = Callback.config_flag(config, :require_nonce),
          :ok <- AuthorizationRequest.check_nonce(request, require_nonce: require_nonce?) do
       {:ok,
@@ -399,14 +401,56 @@ defmodule AttestoPhoenix.AuthorizationServer.Authorize do
 
   defp require_par_if_configured(_config, _request, true), do: :ok
 
+  # RFC 8707: a request naming no `resource` may be bound to the host's
+  # `:default_resources_for` choice, made from the effective scope the policy
+  # above granted (including its RFC 6749 §3.3 default for an omitted scope).
+  # It runs on every resolution of the request (direct, PAR-resolved, resumed),
+  # so consent, the principal's scope policy, and the code all see the bound
+  # set. A malformed default, or one the client may not target, is refused
+  # here as `invalid_target`, before the resource owner is asked; issuance
+  # checks the bound set again with `authorize_request_resource/3`, the same
+  # gate a requested `resource` passes.
+  defp default_resource(config, client, %AuthorizationRequest{resource: []} = request) do
+    with {:ok, [_ | _] = resources} <- DefaultResource.resolve(config, client, [], request.scope),
+         defaulted = %{request | resource: resources},
+         :ok <- authorize_request_resource(config, client, defaulted) do
+      authorize_default_scope(config, client, defaulted)
+    else
+      {:ok, []} -> {:ok, request}
+      {:error, :invalid_target} -> {:error, {:scope_refused, request, @error_invalid_target}}
+    end
+  end
+
+  defp default_resource(_config, _client, request), do: {:ok, request}
+
+  # A resource-aware (three-argument) scope policy decided above without
+  # resources. Ask it again with the default, as the token endpoint will at
+  # redemption, so a refusal or a per-resource narrowing happens before the
+  # resource owner is asked. The second answer may only narrow the first.
+  defp authorize_default_scope(config, client, request) do
+    case Config.authorize_scope_callback(config) do
+      {_callback, 3} -> reauthorize_scope(config, client, request)
+      {_callback, 2} -> {:ok, request}
+    end
+  end
+
+  # `request.scope` is already the policy's first answer, so the second may
+  # only be a subset of it. This is stricter than `within_request?/2`, which
+  # lets an empty requested scope take the policy default: a first answer of
+  # `[]` must stay `[]`.
+  defp reauthorize_scope(config, client, request), do: apply_scope_policy(config, client, request, &(&1 -- &2 == []))
+
   defp check_resumed_client(nil, _request), do: :ok
   defp check_resumed_client(%{client_id: client_id}, %{client_id: client_id}), do: :ok
   defp check_resumed_client(_mismatch, _request), do: {:error, {:direct, :invalid_resume}}
 
-  defp authorize_scope(config, client, request) do
+  defp authorize_scope(config, client, request),
+    do: apply_scope_policy(config, client, request, &ScopeAuthorization.within_request?/2)
+
+  defp apply_scope_policy(config, client, request, within?) do
     case ScopeAuthorization.authorize(config, client, request.scope, request.resource) do
       {:ok, granted} ->
-        if ScopeAuthorization.within_request?(granted, request.scope),
+        if within?.(granted, request.scope),
           do: {:ok, %{request | scope: granted, openid?: "openid" in granted}},
           else: {:error, {:scope_refused, request, @error_invalid_scope}}
 

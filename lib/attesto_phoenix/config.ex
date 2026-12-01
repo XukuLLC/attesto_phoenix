@@ -304,11 +304,38 @@ defmodule AttestoPhoenix.Config do
       identifier that is not its `client_id`, for example
       `fn caller, response -> resources_served_by(caller) |> Enum.any?(&(&1 in List.wrap(response["aud"]))) end`.
     * `:resource_indicators` - RFC 8707 resource policy as
-      `[allowed_resources: [...], allowed_resources_for: callback]`. Static
-      entries are absolute resource URIs. The optional one-argument callback
+      `[allowed_resources: [...], allowed_resources_for: callback,
+      default_resources_for: callback]`. Static entries are absolute resource
+      URIs. The optional one-argument `:allowed_resources_for` callback
       receives the original OAuth client and returns additional identifiers
       that client may target. The same policy governs issuance, introspection,
       and token-exchange subject-token verification.
+
+      The optional two-argument `:default_resources_for` callback chooses the
+      resources to bind when an authorization request names none. It receives
+      the client and the effective scope, after the `:authorize_scope` default
+      for an omitted scope (RFC 6749 §3.3), and returns a list of resource
+      identifiers. It runs only when the request carries no `resource`, at the
+      authorization endpoint (direct, pushed, or resumed requests), device
+      authorization, and CIBA. Its result is checked exactly like a requested
+      `resource`: a malformed or unserved identifier is `invalid_target`, so
+      the callback cannot widen what a client may target. `[]` keeps the
+      `:audience` default. Use it for clients that never send `resource`,
+      such as MCP clients that skip RFC 8707, when each protected resource
+      requires its own audience.
+
+      A three-argument `:authorize_scope` policy first decides without
+      resources, as before; when a default is bound it is asked again with it
+      and may only narrow, so the authorization and token endpoints agree. The
+      default is chosen before the principal's `:authorize_subject_scope`
+      narrowing, which sees the bound resources. With the callback configured,
+      device authorization and CIBA run `:authorize_scope` at the request
+      endpoint to find the effective scope of a request naming no resource.
+      The callback runs on each resolution of a request (including a resumed
+      interaction), so it should be deterministic. A client ID metadata
+      document client is passed as its self-asserted metadata; decide from its
+      `client_id` URL. Grants that take `resource` on the token request
+      (client credentials, token exchange, jwt-bearer) do not use it.
     * `:native_apps` - RFC 8252 (BCP 212) native-app profile options as
       `[loopback_redirect: true, loopback_include_localhost: false,
       reject_embedded_user_agents: false]`.
@@ -2062,8 +2089,10 @@ defmodule AttestoPhoenix.Config do
   # unioned with the static list, so a deployment can scope which resources each
   # client may target. Both empty/absent by default - fail closed: with no
   # allowlist and no requested `resource`, issuance keeps the single configured
-  # `:audience` (RFC 8707 backward-compatible default).
-  @resource_indicators_defaults [allowed_resources: [], allowed_resources_for: nil]
+  # `:audience` (RFC 8707 backward-compatible default). `:default_resources_for`
+  # is an optional `(client, scope) -> [resource]` callback consulted only when
+  # a request names no resource; its result is authorized like a requested one.
+  @resource_indicators_defaults [allowed_resources: [], allowed_resources_for: nil, default_resources_for: nil]
 
   defp normalize_resource_indicators(nil), do: @resource_indicators_defaults
 
@@ -2637,7 +2666,7 @@ defmodule AttestoPhoenix.Config do
 
   @doc """
   Returns the merged, defaulted RFC 8707 Resource Indicators options
-  (`:allowed_resources`, `:allowed_resources_for`).
+  (`:allowed_resources`, `:allowed_resources_for`, `:default_resources_for`).
   """
   @spec resource_indicators(t()) :: keyword()
   def resource_indicators(%__MODULE__{resource_indicators: opts}), do: opts
@@ -2676,6 +2705,44 @@ defmodule AttestoPhoenix.Config do
     (List.wrap(config.audience) ++ static)
     |> Enum.filter(&ResourceIndicator.valid_indicator?/1)
     |> Enum.uniq()
+  end
+
+  @doc """
+  The resource identifiers the host chose for a request that names none.
+
+  Invokes the `resource_indicators: [default_resources_for: callback]`
+  callback with the client and the effective `scope`. Returns `[]` when no
+  callback is configured. The result is not authorized here: callers pass it
+  through the same RFC 8707 checks as a requested `resource`. Raises
+  `RuntimeError` when the callback returns anything but a list.
+  """
+  @spec default_resources(t(), term(), [String.t()]) :: [term()]
+  def default_resources(%__MODULE__{} = config, client, scope) when is_list(scope) do
+    config
+    |> resource_indicators()
+    |> Keyword.get(:default_resources_for)
+    |> case do
+      nil ->
+        []
+
+      callback ->
+        case Callback.invoke(callback, [ClientIdMetadata.host_client(client), scope]) do
+          resources when is_list(resources) ->
+            resources
+
+          _unexpected ->
+            raise RuntimeError,
+                  "AttestoPhoenix.Config :resource_indicators :default_resources_for callback violated its return contract"
+        end
+    end
+  end
+
+  @doc """
+  Whether a `resource_indicators: [default_resources_for: callback]` is configured.
+  """
+  @spec default_resources_configured?(t()) :: boolean()
+  def default_resources_configured?(%__MODULE__{} = config) do
+    not is_nil(config |> resource_indicators() |> Keyword.get(:default_resources_for))
   end
 
   defp per_client_allowed_resources(opts, client) do
@@ -4059,6 +4126,12 @@ defmodule AttestoPhoenix.Config do
       ":resource_indicators :allowed_resources_for",
       Keyword.get(resource_indicators, :allowed_resources_for),
       1
+    )
+
+    validate_configured_callback!(
+      ":resource_indicators :default_resources_for",
+      Keyword.get(resource_indicators, :default_resources_for),
+      2
     )
 
     jwt_bearer = jwt_bearer(config)

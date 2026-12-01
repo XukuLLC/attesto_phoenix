@@ -328,6 +328,99 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthenticationTest do
                )
     end
 
+    test "a request naming no resource stores the host's default (resource_indicators :default_resources_for)" do
+      default = "https://api.example.com/mcp/reports"
+      test_pid = self()
+
+      config =
+        config(
+          scopes_supported: ["openid", "profile"],
+          resource_indicators: [
+            allowed_resources: [default],
+            default_resources_for: fn client, scope ->
+              send(test_pid, {:default_resources_for, client, scope})
+              [default]
+            end
+          ]
+        )
+
+      params = %{"scope" => "openid profile", "login_hint" => "alice@example.test"}
+      assert {:ok, ack} = BackchannelAuthentication.request(config, request(poll_client(), params))
+
+      assert {:ok, %{data: %{resource: [^default]}}} = Store.lookup(Attesto.Secret.hash(ack.auth_req_id))
+      assert_received {:default_resources_for, %{id: "cli-1"}, ["openid", "profile"]}
+    end
+
+    test "a default resource outside client policy is invalid_target and is not stored" do
+      config =
+        config(
+          scopes_supported: ["openid"],
+          resource_indicators: [default_resources_for: fn _client, _scope -> ["https://unserved.example/api"] end]
+        )
+
+      params = %{"scope" => "openid", "login_hint" => "alice@example.test"}
+
+      assert {:error, %OAuthError{error: :invalid_target, status: 400}} =
+               BackchannelAuthentication.request(config, request(poll_client(), params))
+
+      assert :ets.info(Store, :size) == 0
+    end
+
+    test "a malformed default resource is invalid_target, logged, and not stored" do
+      config =
+        config(
+          scopes_supported: ["openid"],
+          resource_indicators: [default_resources_for: fn _client, _scope -> ["not a uri"] end]
+        )
+
+      params = %{"scope" => "openid", "login_hint" => "alice@example.test"}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, %OAuthError{error: :invalid_target, status: 400}} =
+                   BackchannelAuthentication.request(config, request(poll_client(), params))
+        end)
+
+      assert log =~ "default_resources_for returned an entry that is not an absolute resource URI"
+      assert :ets.info(Store, :size) == 0
+    end
+
+    test "a default resource callback that breaks its return contract raises" do
+      config =
+        config(
+          scopes_supported: ["openid"],
+          resource_indicators: [default_resources_for: fn _client, _scope -> :reports end]
+        )
+
+      params = %{"scope" => "openid", "login_hint" => "alice@example.test"}
+
+      assert_raise RuntimeError, ~r/violated its return contract/, fn ->
+        BackchannelAuthentication.request(config, request(poll_client(), params))
+      end
+    end
+
+    test "an explicit resource is stored as requested and the default callback is not invoked" do
+      explicit = "https://api.example.com/accounts"
+      test_pid = self()
+
+      config =
+        config(
+          resource_indicators: [
+            allowed_resources: [explicit],
+            default_resources_for: fn _client, _scope ->
+              send(test_pid, :default_resources_for)
+              ["https://unserved.example/api"]
+            end
+          ]
+        )
+
+      params = %{"scope" => "openid", "login_hint" => "alice@example.test", "resource" => explicit}
+      assert {:ok, ack} = BackchannelAuthentication.request(config, request(poll_client(), params))
+
+      assert {:ok, %{data: %{resource: [^explicit]}}} = Store.lookup(Attesto.Secret.hash(ack.auth_req_id))
+      refute_received :default_resources_for
+    end
+
     test "a syntactically valid resource outside client policy is invalid_target and is not stored" do
       params = %{
         "scope" => "openid",
