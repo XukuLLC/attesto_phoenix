@@ -36,3 +36,13 @@ authentication on an unsolicited `pre_shared_key` extension; fixed in OTP
 27.3.4.18, 28.5.0.7, 29.1.1). Run this package on OTP 27.3.4.19, 28.5.0.8, or
 29.1.2 or later, which also carry the October 2026 `ssl` and `inets` fixes.
 OTP 26 has received no security patches since OTP 29.0 shipped.
+
+## Post-quantum deployment posture
+
+For new deployments, prefer a fully patched OTP 29 runtime linked to OpenSSL
+3.5 or later and RFC 10024 hybrid TLS on both the Phoenix endpoint and outbound
+clients. Registered ML-DSA and RFC 9881 handling are inherited from `attesto`
+and require explicit policy; they are not part of the FAPI 2.0 allowlist.
+Existing encrypted JOSE and OID4VC flows remain on their standardized classical
+algorithms. See the core
+[post-quantum deployment guide](https://github.com/XukuLLC/attesto/blob/main/guides/post_quantum.md).

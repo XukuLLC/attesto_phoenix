@@ -77,6 +77,17 @@ hashing, scope catalog, resource-owner authentication, consent, or audit log.
 Those are application policy and are supplied through neutral configuration
 callbacks.
 
+## Post-quantum deployment
+
+Run the endpoint and outbound clients on a patched OTP 29 runtime and prefer
+the RFC 10024 `X25519MLKEM768` TLS group where all required infrastructure has
+been tested. Registered ML-DSA signing and RFC 9881 certificate handling come
+from `attesto` and remain opt-in; the FAPI 2.0 allowlist is unchanged. Existing
+OID4VC and encrypted JOSE flows retain their standardized classical algorithms.
+See the core
+[post-quantum deployment guide](https://github.com/XukuLLC/attesto/blob/main/guides/post_quantum.md)
+for audit, rollover, fallback, and compliance guidance.
+
 ## What you can build with it
 
 - **An API that AI assistants can connect to.** Assistant connectors — ChatGPT,
