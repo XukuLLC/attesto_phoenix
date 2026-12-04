@@ -183,7 +183,7 @@ def deps do
 end
 ```
 
-Requires `attesto >= 2.35.0 and < 3.0.0`.
+Requires `attesto >= 2.36.0 and < 3.0.0`.
 
 For `prompt=login`, the authentication callback must return `auth_time` at or
 later than `auth_opts.parked_at` on an interaction resume. Fresh requests allow

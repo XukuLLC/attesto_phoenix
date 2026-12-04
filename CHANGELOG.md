@@ -6,6 +6,24 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [5.2.0] - 2026-12-04
+
+Requires `attesto >= 2.36.0 and < 3.0.0`.
+
+### Changed
+
+- Endpoint and MCP refusal diagnostics now share
+  `Attesto.Telemetry.sanitize_client_id/1`. Client IDs containing C1 or Unicode
+  bidirectional controls are omitted, whitespace-only values are rejected, and
+  the documentation states that structured metadata is not pre-escaped for a
+  textual log format.
+- Client-caused request-validation refusals emit endpoint `:stop` events with
+  `outcome: :error`; the missing duplicate-parameter body reader remains an
+  `:exception` because it is a host configuration failure.
+- Client-authentication method mismatch telemetry reports `:multiple` instead
+  of a joined, combination-specific value when a CIMD client declares more
+  than one authentication method.
+
 ## [5.1.0] - 2026-12-04
 
 Requires `attesto >= 2.35.0 and < 3.0.0`.

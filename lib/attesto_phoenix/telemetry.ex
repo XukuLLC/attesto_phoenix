@@ -59,9 +59,16 @@ defmodule AttestoPhoenix.Telemetry do
     * `kind` on `:exception` events is `:error`, `:exit`, or `:throw`. Raw
       exception structs, exception messages, exit/throw terms, and stack traces
       are **never** included in telemetry metadata.
-    * `client_id` is included when present and valid (printable UTF-8, no
-      control characters or Unicode line separators, at most 256 bytes);
-      ambiguous/duplicate or oversized values are omitted (`nil`).
+    * `client_id` is included when present and valid (non-blank UTF-8, no
+      control characters, Unicode line separators, or bidirectional formatting
+      controls, at most 256 bytes); ambiguous/duplicate or oversized values are
+      omitted (`nil`). It is safe as structured telemetry metadata but is not
+      escaped for any textual log format.
+
+  Malformed client input refused before an endpoint span starts emits a
+  synthetic `:start` followed by `:stop` with `outcome: :error`. A missing
+  duplicate-parameter body reader is a host configuration failure and instead
+  emits `:exception` with `outcome: :exception`.
 
   **Never use `client_id` as a metric label.** Its cardinality is unbounded and
   partially client-controlled on unauthenticated failure paths. Use bounded
@@ -84,8 +91,6 @@ defmodule AttestoPhoenix.Telemetry do
   """
 
   alias AttestoPhoenix.Controller.{AuthorizeController, RegistrationController, TokenController}
-
-  @max_client_id_bytes 256
 
   @type endpoint :: :token | :registration | :authorization
   @type registration_action :: :create | :show | :update | :delete
@@ -418,8 +423,8 @@ defmodule AttestoPhoenix.Telemetry do
   end
 
   @doc false
-  @spec emit_request_validation_exception(Plug.Conn.t(), module(), term()) :: :ok
-  def emit_request_validation_exception(%Plug.Conn{} = conn, controller, raw_reason) do
+  @spec emit_request_validation_refusal(Plug.Conn.t(), module(), term()) :: :ok
+  def emit_request_validation_refusal(%Plug.Conn{} = conn, controller, raw_reason) do
     case endpoint_for_controller(controller) do
       nil ->
         :ok
@@ -436,11 +441,7 @@ defmodule AttestoPhoenix.Telemetry do
           normalize_start_metadata(endpoint, start_meta)
         )
 
-        :telemetry.execute(
-          [:attesto_phoenix, endpoint, :exception],
-          %{duration: 0, monotonic_time: now},
-          build_exception_metadata(endpoint, context, :error, "invalid_request", reason, 400)
-        )
+        emit_validation_terminal(endpoint, context, reason, now)
     end
   end
 
@@ -452,14 +453,12 @@ defmodule AttestoPhoenix.Telemetry do
 
   @doc false
   @spec sanitize_client_id(term()) :: String.t() | nil
-  def sanitize_client_id(value)
-      when is_binary(value) and byte_size(value) > 0 and byte_size(value) <= @max_client_id_bytes do
-    if String.valid?(value) and no_control_chars?(value) and
-         not String.contains?(value, ["\u2028", "\u2029"]),
-       do: value
+  def sanitize_client_id(value) do
+    case Attesto.Telemetry.sanitize_client_id(value) do
+      {:ok, client_id} -> client_id
+      :error -> nil
+    end
   end
-
-  def sanitize_client_id(_other), do: nil
 
   @doc false
   @spec normalize_status(term(), pos_integer()) :: pos_integer()
@@ -538,6 +537,37 @@ defmodule AttestoPhoenix.Telemetry do
   end
 
   defp normalize_start_metadata(:authorization, _meta), do: %{}
+
+  defp emit_validation_terminal(endpoint, context, :missing_body_analysis, now) do
+    :telemetry.execute(
+      [:attesto_phoenix, endpoint, :exception],
+      %{duration: 0, monotonic_time: now},
+      build_exception_metadata(
+        endpoint,
+        context,
+        :error,
+        "invalid_request",
+        :missing_body_analysis,
+        400
+      )
+    )
+  end
+
+  defp emit_validation_terminal(endpoint, context, reason, now) do
+    metadata =
+      normalize_stop_metadata(endpoint, context, %{
+        outcome: :error,
+        error: "invalid_request",
+        reason: reason,
+        status: 400
+      })
+
+    :telemetry.execute(
+      [:attesto_phoenix, endpoint, :stop],
+      %{duration: 0, monotonic_time: now},
+      metadata
+    )
+  end
 
   defp normalize_stop_metadata(:token, context, stop_meta) do
     outcome = normalize_outcome(:token, Map.get(stop_meta, :outcome))
@@ -786,8 +816,4 @@ defmodule AttestoPhoenix.Telemetry do
   end
 
   defp safe_param(_conn, _key), do: nil
-
-  defp no_control_chars?(<<>>), do: true
-  defp no_control_chars?(<<byte, _rest::binary>>) when byte < 0x20 or byte == 0x7F, do: false
-  defp no_control_chars?(<<_byte, rest::binary>>), do: no_control_chars?(rest)
 end

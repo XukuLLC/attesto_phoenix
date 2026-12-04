@@ -146,7 +146,10 @@ Mismatches emit
 `[:attesto_phoenix, :client_authentication, :method_mismatch]` with `%{count: 1}`.
 Metadata contains only known registered/presented methods, a bounded reason,
 and `:rejected` or `:observed` outcome. It contains no client identifier or
-credential. An observed mismatch still requires successful credential checks.
+credential. `registered_method` is the single registered method, `:multiple`
+when a CIMD client declares more than one acceptable method, or `nil` when the
+registration lookup failed. An observed mismatch still requires successful
+credential checks.
 
 `client_secret_auth_method_policy: :strict` remains the default. A temporary
 `:observe` policy permits Basic/POST transport differences only when the

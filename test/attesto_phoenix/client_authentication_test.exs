@@ -20,6 +20,7 @@ defmodule AttestoPhoenix.ClientAuthenticationTest do
 
   alias AttestoPhoenix.{ClientAuthentication, Config, OAuthError}
   alias AttestoPhoenix.ClientAuthentication.{Policy, Result}
+  alias AttestoPhoenix.ClientIdMetadata.Client, as: CIMDClient
 
   @confidential %{id: "confidential-1", secret: "s3cr3t"}
   @public %{id: "public-1", public?: true}
@@ -138,6 +139,43 @@ defmodule AttestoPhoenix.ClientAuthenticationTest do
                reason: :method_mismatch,
                outcome: :rejected
              }
+    end
+
+    test "CIMD method mismatch reports one bounded registered-method value", %{config: config} do
+      capture_method_mismatches()
+
+      client_id = "cimd-client"
+
+      for {declared, registered_method} <- [
+            {["private_key_jwt"], "private_key_jwt"},
+            {["private_key_jwt", "tls_client_auth"], :multiple}
+          ] do
+        cimd = %CIMDClient{
+          metadata: %{
+            "client_id" => client_id,
+            "token_endpoint_auth_methods_supported" => declared
+          }
+        }
+
+        cimd_config = %{
+          config
+          | load_client: fn
+              ^client_id -> {:ok, cimd}
+              _other -> {:error, :not_found}
+            end
+        }
+
+        assert_generic_invalid_client(authenticate([], %{"client_id" => client_id}, cimd_config, allow_public: true))
+
+        assert_receive {:method_mismatch, %{count: 1}, metadata}
+
+        assert metadata == %{
+                 registered_method: registered_method,
+                 presented_method: "none",
+                 reason: :method_mismatch,
+                 outcome: :rejected
+               }
+      end
     end
 
     test "observation permits both secret transport directions", %{config: config} do
