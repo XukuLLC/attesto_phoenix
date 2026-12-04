@@ -88,6 +88,19 @@ See the core
 [post-quantum deployment guide](https://github.com/XukuLLC/attesto/blob/main/guides/post_quantum.md)
 for audit, rollover, fallback, and compliance guidance.
 
+For an RFC 9964 authorization-server lane, configure
+`access_token_keystore: Attesto.Keystore.StaticAKP` and
+`post_quantum_signatures: true` in `AttestoPhoenix.Config`. Leave `keystore`
+on the registered classical key for ID tokens, JARM, logout tokens, signed
+UserInfo, and signed introspection. The JWKS endpoint publishes both key
+inventories, while OAuth and OIDC discovery continue to advertise only classical
+algorithms for those client-facing artifacts. Keep the default opt-in `false`
+for classical/FAPI lanes. See the
+[Post-quantum deployment guide](guides/post_quantum.md) for the Phoenix
+configuration walkthrough and the publish → verify → sign → retire rollover
+sequence; do not switch access-token signing before resource servers have
+refreshed the overlapping JWKS.
+
 ## What you can build with it
 
 - **An API that AI assistants can connect to.** Assistant connectors — ChatGPT,
@@ -151,6 +164,7 @@ authorization server, use `attesto_phoenix`.
   - [OpenID for Verifiable Credentials (OID4VC / EU wallet)](#openid-for-verifiable-credentials-oid4vc--eu-wallet)
 - [Protecting resources](#protecting-resources)
 - [Principal and resource policy](#principal-and-resource-policy)
+- [Endpoint telemetry](#endpoint-telemetry)
 - [Error log messages](#error-log-messages)
 - [Database migration](#database-migration)
 - [Guides and examples](#guides-and-examples)
@@ -169,7 +183,7 @@ def deps do
 end
 ```
 
-Requires `attesto >= 2.33.0 and < 3.0.0`.
+Requires `attesto >= 2.35.0 and < 3.0.0`.
 
 For `prompt=login`, the authentication callback must return `auth_time` at or
 later than `auth_opts.parked_at` on an interaction resume. Fresh requests allow
@@ -2213,6 +2227,48 @@ This callback runs after authentication on every authorization pass, including
 resume with a different signed-in principal. Consent and the issued code receive
 the narrowed scope. It cannot add scopes, including when scope is empty.
 
+## Endpoint telemetry
+
+`AttestoPhoenix.Telemetry` emits privacy-safe `:telemetry` spans (`:start`,
+`:stop`, and `:exception`) for the three core authorization-server endpoints:
+
+- `[:attesto_phoenix, :token, :start | :stop | :exception]` — metadata carries
+  bounded `outcome`, `grant_type`, RFC `error`, bounded `reason` (such as
+  `:refresh_token_expired`, `:refresh_token_revoked`, `:refresh_token_unknown`,
+  `:client_unknown`, `:resource_not_allowed`), `client_id`, and `status` (plus
+  `kind` on `:exception`).
+- `[:attesto_phoenix, :registration, :start | :stop | :exception]` — metadata
+  carries `action` (`:create`, `:show`, `:update`, `:delete`), `outcome`,
+  RFC `error` (such as `"invalid_client_metadata"`, `"invalid_redirect_uri"`),
+  bounded `reason`, `client_id`, and `status`.
+- `[:attesto_phoenix, :authorization, :start | :stop | :exception]` — metadata
+  carries `outcome` (`:ok`, `:interaction`, `:error`, `:exception`),
+  `disposition` (`:redirect`, `:form_post`, `:direct`, `:interaction`), RFC
+  `error` (such as `"invalid_scope"`, `"unauthorized_client"`,
+  `"invalid_target"`), bounded `reason`, `client_id`, and `status`.
+
+Attach to all nine events via `AttestoPhoenix.Telemetry.events/0`:
+
+```elixir
+:telemetry.attach_many(
+  "attesto-phoenix-endpoints",
+  AttestoPhoenix.Telemetry.events(),
+  &MyApp.OAuthTelemetry.handle_event/4,
+  nil
+)
+```
+
+**Privacy and cardinality rules:**
+
+- Tokens, client secrets, authorization codes, PKCE values, DPoP proofs, client
+  assertions, request bodies, arbitrary claims, redirect URIs, `state`,
+  `nonce`, raw exception messages, and stack traces are **never** placed in
+  telemetry metadata.
+- **Never use `client_id` as a metric label.** Its cardinality is unbounded and
+  partially client-controlled on unauthenticated error paths. Use bounded fields
+  (`outcome`, `grant_type`, `action`, `disposition`, `error`, `reason`,
+  `status`) for metrics, and log or trace `client_id` instead.
+
 ## Error log messages
 
 Every `Logger.error` call passes one of the fixed messages below. The values
@@ -2472,6 +2528,9 @@ full walkthrough and the tunnel-vs-mkcert tradeoff.
 - [Identity Assertion grant (ID-JAG / MCP EMA)](guides/identity_assertion_grant.md) -
   enabling the `jwt-bearer` grant, configuring trusted issuers, and wiring the
   subject-resolution callback.
+- [Post-quantum deployment (ML-DSA)](guides/post_quantum.md) - explicit opt-in
+  RFC 9964 ML-DSA access tokens, classical client-facing defaults, JWKS overlap,
+  and four-phase rollout.
 - [Livebook demo](notebooks/attesto_phoenix_demo.livemd) - a self-contained
   Phoenix/Bandit resource-server demo using `Req` + `req_dpop`.
 

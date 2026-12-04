@@ -88,12 +88,13 @@ if Code.ensure_loaded?(Plug.Conn) do
     @type t :: %__MODULE__{
             error: atom(),
             error_description: String.t() | nil,
+            reason: atom() | nil,
             status: pos_integer(),
             headers: [{String.t(), String.t()}]
           }
 
     @enforce_keys [:error, :status]
-    defstruct [:error, :error_description, :status, headers: []]
+    defstruct [:error, :error_description, :reason, :status, headers: []]
 
     # RFC 6749 §5.1: token responses MUST NOT be cached by any intermediary.
     @cache_control_no_store "no-store"
@@ -154,10 +155,15 @@ if Code.ensure_loaded?(Plug.Conn) do
       %__MODULE__{
         error: code,
         error_description: description,
+        reason: Keyword.get(opts, :reason),
         status: Keyword.get(opts, :status, default_status(code)),
         headers: Keyword.get(opts, :headers, [])
       }
     end
+
+    @doc false
+    @spec with_reason(t(), atom() | nil) :: t()
+    def with_reason(%__MODULE__{} = error, reason) when is_atom(reason), do: %{error | reason: reason}
 
     @doc """
     Render an `%AttestoPhoenix.OAuthError{}` to the RFC 6749 §5.2 wire format.

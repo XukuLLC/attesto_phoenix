@@ -98,7 +98,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
            OAuthError.new(
              :invalid_client_metadata,
              "token_endpoint_auth_method is not supported",
-             status: 400
+             status: 400,
+             reason: :invalid_auth_method
            )}
 
         {:ok, _other} ->
@@ -106,7 +107,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
            OAuthError.new(
              :invalid_client_metadata,
              "token_endpoint_auth_method must be a string",
-             status: 400
+             status: 400,
+             reason: :invalid_auth_method
            )}
       end
     end
@@ -145,7 +147,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
              OAuthError.new(
                :invalid_client_metadata,
                "grant_types contains an invalid or unsupported value",
-               status: 400
+               status: 400,
+               reason: :invalid_grant_types
              )}
           end
 
@@ -154,7 +157,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
            OAuthError.new(
              :invalid_client_metadata,
              "grant_types must be an array",
-             status: 400
+             status: 400,
+             reason: :invalid_grant_types
            )}
       end
     end
@@ -205,7 +209,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
            OAuthError.new(
              :invalid_client_metadata,
              "scope metadata is too large",
-             status: 400
+             status: 400,
+             reason: :invalid_scope
            )}
 
         {:ok, scope} when is_binary(scope) ->
@@ -216,7 +221,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
            OAuthError.new(
              :invalid_client_metadata,
              "scope must be a space-delimited string",
-             status: 400
+             status: 400,
+             reason: :invalid_scope
            )}
       end
     end
@@ -349,14 +355,18 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
   @spec check_enabled(Config.t()) :: :ok | {:error, OAuthError.t()}
   def check_enabled(%Config{registration_enabled: true} = config) do
     if is_nil(Config.register_client_fun(config)) do
-      {:error, error(@error_invalid_client_metadata, "dynamic client registration is unavailable")}
+      {:error,
+       error(@error_invalid_client_metadata, "dynamic client registration is unavailable",
+         reason: :registration_disabled
+       )}
     else
       :ok
     end
   end
 
   def check_enabled(%Config{}) do
-    {:error, error(@error_invalid_client_metadata, "dynamic client registration is disabled")}
+    {:error,
+     error(@error_invalid_client_metadata, "dynamic client registration is disabled", reason: :registration_disabled)}
   end
 
   @doc """
@@ -513,17 +523,24 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
   defp check_update_members(config, client, client_id, metadata) when is_map(metadata) and not is_struct(metadata) do
     cond do
       Map.get(metadata, "client_id") != client_id ->
-        {:error, error(@error_invalid_client_metadata, "client_id must be present and match the client being updated")}
+        {:error,
+         error(@error_invalid_client_metadata, "client_id must be present and match the client being updated",
+           reason: :client_id_mismatch
+         )}
 
       Enum.any?(@update_forbidden_members, &Map.has_key?(metadata, &1)) ->
         {:error,
          error(
            @error_invalid_client_metadata,
-           "an update must not include #{Enum.join(@update_forbidden_members, ", ")} (RFC 7592 §2.2)"
+           "an update must not include #{Enum.join(@update_forbidden_members, ", ")} (RFC 7592 §2.2)",
+           reason: :immutable_metadata_change
          )}
 
       not current_secret?(config, client, Map.fetch(metadata, "client_secret")) ->
-        {:error, error(@error_invalid_client_metadata, "client_secret does not match the registered secret")}
+        {:error,
+         error(@error_invalid_client_metadata, "client_secret does not match the registered secret",
+           reason: :client_id_mismatch
+         )}
 
       true ->
         {:ok, Map.drop(metadata, ["client_id", "client_secret"])}
@@ -545,16 +562,22 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
     cond do
       changed?(current, validated, "token_endpoint_auth_method") ->
         {:error,
-         error(@error_invalid_client_metadata, "token_endpoint_auth_method cannot be changed; register a new client")}
+         error(@error_invalid_client_metadata, "token_endpoint_auth_method cannot be changed; register a new client",
+           reason: :immutable_metadata_change
+         )}
 
       subject_type(current) != subject_type(validated) ->
-        {:error, error(@error_invalid_client_metadata, "subject_type cannot be changed; register a new client")}
+        {:error,
+         error(@error_invalid_client_metadata, "subject_type cannot be changed; register a new client",
+           reason: :immutable_metadata_change
+         )}
 
       subject_type(validated) == "pairwise" and sector(current) != sector(validated) ->
         {:error,
          error(
            @error_invalid_client_metadata,
-           "a pairwise client's redirect_uris must stay on the registered host; register a new client"
+           "a pairwise client's redirect_uris must stay on the registered host; register a new client",
+           reason: :immutable_metadata_change
          )}
 
       true ->
@@ -634,7 +657,9 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
   end
 
   defp management_not_configured_error do
-    error(@error_invalid_client_metadata, "dynamic client registration management is not configured")
+    error(@error_invalid_client_metadata, "dynamic client registration management is not configured",
+      reason: :registration_management_not_configured
+    )
   end
 
   # ── Metadata validation (RFC 7591 §2) ────────────────────────────────────
@@ -1057,7 +1082,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
   # MUST NOT be supplied together.
   defp validate_key_source_metadata(metadata) do
     if Map.has_key?(metadata, "jwks") and Map.has_key?(metadata, "jwks_uri") do
-      {:error, error(@error_invalid_client_metadata, "jwks and jwks_uri must not both be present (RFC 7591 §2)")}
+      {:error,
+       error(@error_invalid_client_metadata, "jwks and jwks_uri must not both be present (RFC 7591 §2)",
+         reason: :invalid_jwks
+       )}
     else
       :ok
     end
@@ -1488,7 +1516,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
           {:error,
            error(
              @error_invalid_client_metadata,
-             "the default token_endpoint_auth_method client_secret_basic is not supported"
+             "the default token_endpoint_auth_method client_secret_basic is not supported",
+             reason: :invalid_auth_method
            )}
         end
 
@@ -1499,12 +1528,16 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
           {:error,
            error(
              @error_invalid_client_metadata,
-             "token_endpoint_auth_method is not supported"
+             "token_endpoint_auth_method is not supported",
+             reason: :invalid_auth_method
            )}
         end
 
       _other ->
-        {:error, error(@error_invalid_client_metadata, "token_endpoint_auth_method must be a string")}
+        {:error,
+         error(@error_invalid_client_metadata, "token_endpoint_auth_method must be a string",
+           reason: :invalid_auth_method
+         )}
     end
   end
 
@@ -1532,16 +1565,23 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
       {:ok, response_types} when is_list(response_types) ->
         cond do
           not valid_response_type_list?(response_types) ->
-            {:error, error(@error_invalid_client_metadata, "response_types must be an array of distinct strings")}
+            {:error,
+             error(@error_invalid_client_metadata, "response_types must be an array of distinct strings",
+               reason: :invalid_response_types
+             )}
 
           Enum.any?(response_types, &(&1 not in Metadata.response_types_supported())) ->
-            {:error, error(@error_invalid_client_metadata, "response_types contains an unsupported value")}
+            {:error,
+             error(@error_invalid_client_metadata, "response_types contains an unsupported value",
+               reason: :invalid_response_types
+             )}
 
           "code" in response_types != code_grant? ->
             {:error,
              error(
                @error_invalid_client_metadata,
-               "response_types and grant_types must agree: code goes with authorization_code (RFC 7591 §2)"
+               "response_types and grant_types must agree: code goes with authorization_code (RFC 7591 §2)",
+               reason: :invalid_response_types
              )}
 
           true ->
@@ -1549,7 +1589,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
         end
 
       {:ok, _other} ->
-        {:error, error(@error_invalid_client_metadata, "response_types must be an array")}
+        {:error,
+         error(@error_invalid_client_metadata, "response_types must be an array", reason: :invalid_response_types)}
     end
   end
 
@@ -1568,7 +1609,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
   end
 
   defp validate_grant_types(_other, _config) do
-    {:error, error(@error_invalid_client_metadata, "grant_types must be an array")}
+    {:error, error(@error_invalid_client_metadata, "grant_types must be an array", reason: :invalid_grant_types)}
   end
 
   defp validate_requested_grant_types(grant_types, supported) do
@@ -1585,7 +1626,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
         {:error,
          error(
            @error_invalid_client_metadata,
-           "grant_types contains an invalid or unsupported value"
+           "grant_types contains an invalid or unsupported value",
+           reason: :invalid_grant_types
          )}
     end
   end
@@ -1693,7 +1735,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
   defp validate_scope(nil, config), do: default_scope(config)
 
   defp validate_scope(scope, _config) when is_binary(scope) and byte_size(scope) > @max_scope_metadata_bytes do
-    {:error, error(@error_invalid_client_metadata, "scope metadata is too large")}
+    {:error, error(@error_invalid_client_metadata, "scope metadata is too large", reason: :invalid_scope)}
   end
 
   defp validate_scope(scope, config) when is_binary(scope) do
@@ -1701,7 +1743,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
   end
 
   defp validate_scope(_other, _config) do
-    {:error, error(@error_invalid_client_metadata, "scope must be a space-delimited string")}
+    {:error, error(@error_invalid_client_metadata, "scope must be a space-delimited string", reason: :invalid_scope)}
   end
 
   # No `scope` requested: assign the configured default (echoed back in the
@@ -1726,7 +1768,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
         {:ok, scope}
 
       [_unknown | _] ->
-        {:error, error(@error_invalid_client_metadata, "scope contains an unknown value")}
+        {:error, error(@error_invalid_client_metadata, "scope contains an unknown value", reason: :invalid_scope)}
     end
   end
 
@@ -1800,6 +1842,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
     {:error,
      OAuthError.new(:temporarily_unavailable, "registration is temporarily unavailable; retry later",
        status: 503,
+       reason: :registration_temporarily_unavailable,
        headers: [{"retry-after", Integer.to_string(retry_after)}]
      )}
   end
@@ -1814,11 +1857,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
         "only 4xx refusals are passed through, answering invalid_client_metadata"
     )
 
-    {:error, error(@error_invalid_client_metadata, default_description)}
+    {:error, error(@error_invalid_client_metadata, default_description, reason: :registration_rejected)}
   end
 
   defp store_result({:error, _reason}, default_description) do
-    {:error, error(@error_invalid_client_metadata, default_description)}
+    {:error, error(@error_invalid_client_metadata, default_description, reason: :registration_rejected)}
   end
 
   defp persistable_attrs(issued) do
@@ -1906,9 +1949,14 @@ defmodule AttestoPhoenix.AuthorizationServer.Registration do
     end
   end
 
-  defp error(code, description), do: OAuthError.new(code, description, status: 400)
+  defp error(code, description, opts \\ []) do
+    OAuthError.new(code, description, status: 400, reason: Keyword.get(opts, :reason))
+  end
 
   defp invalid_registration_token_error do
-    OAuthError.new(@error_invalid_token, "registration access token is missing or invalid", status: 401)
+    OAuthError.new(@error_invalid_token, "registration access token is missing or invalid",
+      status: 401,
+      reason: :invalid_registration_token
+    )
   end
 end

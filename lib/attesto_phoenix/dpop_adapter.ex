@@ -43,6 +43,7 @@ defmodule AttestoPhoenix.DPoP.Adapter do
       Keyword.get(options, :replay_check, :inline) == :inline
     )
     |> maybe_put(:nonce_check, nonce_check(config), Keyword.get(options, :nonce_check, false))
+    |> maybe_put(:post_quantum, true, config.post_quantum_signatures)
   end
 
   @doc """

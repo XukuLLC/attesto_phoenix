@@ -314,10 +314,11 @@ defmodule AttestoPhoenix.ClientAuthentication do
     """
 
     @type t :: %__MODULE__{
-            authorization_scheme: String.t() | nil
+            authorization_scheme: String.t() | nil,
+            client_id: String.t() | nil
           }
 
-    defstruct [:authorization_scheme]
+    defstruct [:authorization_scheme, :client_id]
   end
 
   # RFC 6749 §5.2 error codes.
@@ -407,13 +408,13 @@ defmodule AttestoPhoenix.ClientAuthentication do
   def authenticate_with_context(request_headers, params, %Config{} = config, %Policy{} = policy)
       when (is_list(request_headers) or is_map(request_headers)) and is_map(params) do
     request_headers = normalize_request_headers(request_headers)
-    context = error_context(request_headers.authorization)
+    context = error_context(request_headers, params)
 
     case do_authenticate(request_headers, params, config, policy) do
       {:ok, %Result{} = result} ->
         case require_allowed_client_type(result, policy) do
           {:ok, %Result{} = allowed} -> {:ok, allowed}
-          {:error, %OAuthError{} = err} -> {:error, err, context}
+          {:error, %OAuthError{} = err} -> {:error, err, %{context | client_id: result.client_id || context.client_id}}
         end
 
       {:error, %OAuthError{} = err} ->
@@ -426,14 +427,14 @@ defmodule AttestoPhoenix.ClientAuthentication do
   # initiate confidential-only grants must therefore reject it even when the
   # document declares private_key_jwt.
   defp require_allowed_client_type(%Result{client: %CIMDClient{}}, %Policy{allow_cimd_clients: false}) do
-    {:error, error(@error_invalid_client, @client_auth_failed)}
+    {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_unsupported)}
   end
 
   defp require_allowed_client_type(%Result{} = result, %Policy{}), do: {:ok, result}
 
   defp require_allowed_client_id(config, %Policy{allow_cimd_clients: false}, client_id) do
     if ClientIdMetadata.cimd_client_id?(client_id, config),
-      do: {:error, error(@error_invalid_client, @client_auth_failed)},
+      do: {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_unsupported)},
       else: :ok
   end
 
@@ -505,9 +506,52 @@ defmodule AttestoPhoenix.ClientAuthentication do
     end
   end
 
-  defp error_context(headers) do
-    %ErrorContext{authorization_scheme: authorization_scheme(headers)}
+  defp error_context(request_headers, params) do
+    %ErrorContext{
+      authorization_scheme: authorization_scheme(request_headers.authorization),
+      client_id: candidate_client_id(request_headers, params)
+    }
   end
+
+  defp candidate_client_id(request_headers, params) do
+    presented_client_id(params) ||
+      basic_header_client_id(request_headers.authorization) ||
+      assertion_candidate_client_id(params) ||
+      attestation_candidate_client_id(request_headers.oauth_client_attestation)
+  end
+
+  defp basic_header_client_id(["Basic " <> encoded | _rest]) when byte_size(encoded) <= 4_096 do
+    with {:ok, decoded} <- Base.decode64(encoded),
+         [client_id, _secret] <- String.split(decoded, ":", parts: 2),
+         decoded_id when is_binary(decoded_id) and decoded_id != "" <- URI.decode_www_form(client_id) do
+      decoded_id
+    else
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp basic_header_client_id(_headers), do: nil
+
+  defp assertion_candidate_client_id(%{"client_assertion" => assertion})
+       when is_binary(assertion) and assertion != "" do
+    case ClientAssertion.peek_client_id(assertion) do
+      {:ok, client_id} -> client_id
+      _other -> nil
+    end
+  end
+
+  defp assertion_candidate_client_id(_params), do: nil
+
+  defp attestation_candidate_client_id([attestation]) when is_binary(attestation) and attestation != "" do
+    case attested_client_id(attestation, nil) do
+      {:ok, client_id} -> client_id
+      _other -> nil
+    end
+  end
+
+  defp attestation_candidate_client_id(_headers), do: nil
 
   defp authorization_scheme([]), do: nil
 
@@ -577,7 +621,8 @@ defmodule AttestoPhoenix.ClientAuthentication do
         fetch_basic_credentials(header, params)
 
       header != [] ->
-        {:error, error(@error_invalid_client, "unsupported client authentication scheme")}
+        {:error,
+         error(@error_invalid_client, "unsupported client authentication scheme", :client_auth_method_unsupported)}
 
       has_body_secret?(params) ->
         fetch_body_credentials(params, policy)
@@ -599,7 +644,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
         {:ok, :mtls_client_auth, client_id, certificate}
 
       _other ->
-        {:error, error(@error_invalid_client, @client_auth_failed)}
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_mtls_invalid)}
     end
   end
 
@@ -609,14 +654,14 @@ defmodule AttestoPhoenix.ClientAuthentication do
 
   defp fetch_wallet_attestation_credentials(request_headers, params) do
     if request_headers.authorization != [] or has_body_auth_credential?(params) do
-      {:error, error(@error_invalid_request, "multiple client authentication methods")}
+      {:error, error(@error_invalid_request, "multiple client authentication methods", :multiple_client_auth_methods)}
     else
       case {request_headers.oauth_client_attestation, request_headers.oauth_client_attestation_pop} do
         {[attestation], [pop]} when is_binary(attestation) and attestation != "" and is_binary(pop) and pop != "" ->
           {:ok, :attest_jwt_client_auth, attestation, pop, presented_client_id(params)}
 
         _other ->
-          {:error, error(@error_invalid_client, @client_auth_failed)}
+          {:error, error(@error_invalid_client, @client_auth_failed, :client_attestation_invalid)}
       end
     end
   end
@@ -636,7 +681,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
 
   defp fetch_assertion_credentials(header, params) do
     if header != [] or has_body_secret?(params) do
-      {:error, error(@error_invalid_request, "multiple client authentication methods")}
+      {:error, error(@error_invalid_request, "multiple client authentication methods", :multiple_client_auth_methods)}
     else
       fetch_private_key_jwt_credentials(
         params["client_assertion_type"],
@@ -654,7 +699,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
   # internally inconsistent `invalid_request` when it conflicts.
   defp fetch_basic_credentials(["Basic " <> encoded], params) do
     if has_body_secret?(params) do
-      {:error, error(@error_invalid_request, "multiple client authentication methods")}
+      {:error, error(@error_invalid_request, "multiple client authentication methods", :multiple_client_auth_methods)}
     else
       reconcile_basic_client_id(decode_basic_credentials(encoded), params)
     end
@@ -665,7 +710,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
     if body_id == basic_id do
       ok
     else
-      {:error, error(@error_invalid_request, "client_id does not match the Basic credentials")}
+      {:error, error(@error_invalid_request, "client_id does not match the Basic credentials", :client_id_mismatch)}
     end
   end
 
@@ -686,13 +731,13 @@ defmodule AttestoPhoenix.ClientAuthentication do
         if policy.allow_public do
           {:ok, :none, client_id}
         else
-          {:error, error(@error_invalid_client, "client authentication required")}
+          {:error, error(@error_invalid_client, "client authentication required", :client_auth_required)}
         end
     end
   end
 
   defp fetch_body_credentials(_params, _policy) do
-    {:error, error(@error_invalid_client, "client authentication required")}
+    {:error, error(@error_invalid_client, "client authentication required", :client_auth_required)}
   end
 
   # RFC 7617 §2 / RFC 6749 §2.3.1: the userid and password are
@@ -702,7 +747,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
          [client_id, secret] <- String.split(decoded, ":", parts: 2) do
       {:ok, :client_secret_basic, URI.decode_www_form(client_id), URI.decode_www_form(secret)}
     else
-      _ -> {:error, error(@error_invalid_client, "malformed Basic authorization header")}
+      _ -> {:error, error(@error_invalid_client, "malformed Basic authorization header", :malformed_basic_auth)}
     end
   end
 
@@ -710,14 +755,14 @@ defmodule AttestoPhoenix.ClientAuthentication do
     if assertion_type == ClientAssertion.assertion_type() do
       {:ok, :private_key_jwt, assertion}
     else
-      {:error, error(@error_invalid_client, @client_auth_failed)}
+      {:error, error(@error_invalid_client, @client_auth_failed, :client_assertion_invalid)}
     end
   end
 
   defp require_client_auth_method(config, %Policy{} = policy, method) do
     cond do
       method not in policy.allowed_methods ->
-        {:error, error(@error_invalid_client, @client_auth_failed)}
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_unsupported)}
 
       not policy.honor_configured_methods ->
         :ok
@@ -730,7 +775,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
   defp require_configured_client_auth_method(config, method) do
     if Atom.to_string(method) in Config.token_endpoint_auth_methods_supported(config),
       do: :ok,
-      else: {:error, error(@error_invalid_client, @client_auth_failed)}
+      else: {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_unsupported)}
   end
 
   # A server-wide allowlist does not authorize a client to switch away from
@@ -746,7 +791,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
       :ok
     else
       emit_method_mismatch(Enum.join(declared, " "), expected, :method_mismatch, false)
-      {:error, error(@error_invalid_client, @client_auth_failed)}
+      {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_mismatch)}
     end
   end
 
@@ -765,11 +810,13 @@ defmodule AttestoPhoenix.ClientAuthentication do
 
         emit_method_mismatch(registered, expected, :method_mismatch, observed?)
 
-        if observed?, do: :ok, else: {:error, error(@error_invalid_client, @client_auth_failed)}
+        if observed?,
+          do: :ok,
+          else: {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_mismatch)}
 
       {:error, reason} ->
         emit_method_mismatch(nil, expected, reason, false)
-        {:error, error(@error_invalid_client, @client_auth_failed)}
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_mismatch)}
     end
   end
 
@@ -820,7 +867,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
   # checked here without a separate predicate (RFC 7009 semantics for an
   # already-revoked client).
   defp verify_confidential_client(config, _client_id, "", _method) do
-    reject_confidential_client(config, Config.verify_client_secret_fun(config), "")
+    reject_confidential_client(config, Config.verify_client_secret_fun(config), "", :client_secret_invalid)
   end
 
   defp verify_confidential_client(config, client_id, secret, method) do
@@ -830,14 +877,17 @@ defmodule AttestoPhoenix.ClientAuthentication do
     # the remote document so one invalid Basic/post request cannot trigger
     # network work, but retain the same dummy-secret path as an unknown client.
     if ClientIdMetadata.cimd_client_id?(client_id, config) do
-      reject_confidential_client(config, verify_client_secret, secret)
+      reject_confidential_client(config, verify_client_secret, secret, :client_auth_method_mismatch)
     else
-      case resolve_client(config, client_id) do
+      case resolve_client_detailed(config, client_id) do
         {:ok, client} ->
           verify_resolved_confidential_client(config, client, client_id, secret, method, verify_client_secret)
 
+        {:error, :revoked} ->
+          reject_confidential_client(config, verify_client_secret, secret, :client_revoked)
+
         {:error, _reason} ->
-          reject_confidential_client(config, verify_client_secret, secret)
+          reject_confidential_client(config, verify_client_secret, secret, :client_unknown)
       end
     end
   end
@@ -850,7 +900,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
       {:error, _reason} ->
         # A known client using the wrong registered method must take the same
         # password-work path as an unknown identifier.
-        reject_confidential_client(config, verify_client_secret, secret)
+        reject_confidential_client(config, verify_client_secret, secret, :client_auth_method_mismatch)
     end
   end
 
@@ -858,7 +908,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
     if Callback.invoke_boolean(verify_client_secret, [client, secret], false, :verify_client_secret) do
       result(config, client, client_id, method)
     else
-      {:error, error(@error_invalid_client, @client_auth_failed)}
+      {:error, error(@error_invalid_client, @client_auth_failed, :client_secret_invalid)}
     end
   end
 
@@ -866,9 +916,9 @@ defmodule AttestoPhoenix.ClientAuthentication do
   # uses another registered method, or is a CIMD URL. Prefer the explicit
   # one-argument dummy-work callback. Retain the `:unknown_client` call only as
   # a contained compatibility fallback through 5.x; it is removed in 6.0.
-  defp reject_confidential_client(config, verify_client_secret, secret) do
+  defp reject_confidential_client(config, verify_client_secret, secret, reason) do
     _ = safely_run_dummy_secret_work(config, verify_client_secret, secret)
-    {:error, error(@error_invalid_client, @client_auth_failed)}
+    {:error, error(@error_invalid_client, @client_auth_failed, reason)}
   end
 
   defp safely_run_dummy_secret_work(config, verify_client_secret, secret) do
@@ -908,8 +958,23 @@ defmodule AttestoPhoenix.ClientAuthentication do
 
       {:ok, result}
     else
-      {:error, :temporarily_unavailable} -> {:error, cimd_unavailable_error()}
-      _other -> {:error, error(@error_invalid_client, @client_auth_failed)}
+      {:error, :temporarily_unavailable} ->
+        {:error, cimd_unavailable_error()}
+
+      {:error, :not_found} ->
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_unknown)}
+
+      {:error, :revoked} ->
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_revoked)}
+
+      {:error, :assertion_replay} ->
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_assertion_replay)}
+
+      {:error, %OAuthError{} = err} ->
+        {:error, err}
+
+      _other ->
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_assertion_invalid)}
     end
   end
 
@@ -932,14 +997,27 @@ defmodule AttestoPhoenix.ClientAuthentication do
       {:error, :temporarily_unavailable} ->
         {:error, cimd_unavailable_error()}
 
+      {:error, :not_found} ->
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_unknown)}
+
+      {:error, :revoked} ->
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_revoked)}
+
       {:error, :invalid_pop_challenge} ->
         {:error, wallet_attestation_challenge_error(config)}
 
       {:error, :expired} ->
-        {:error, OAuthError.new(:use_fresh_attestation, "a fresh Client Attestation is required", status: 400)}
+        {:error,
+         OAuthError.new(:use_fresh_attestation, "a fresh Client Attestation is required",
+           status: 400,
+           reason: :client_attestation_expired
+         )}
+
+      {:error, %OAuthError{} = err} ->
+        {:error, err}
 
       _other ->
-        {:error, error(@error_invalid_client, @client_auth_failed)}
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_attestation_invalid)}
     end
   end
 
@@ -959,7 +1037,9 @@ defmodule AttestoPhoenix.ClientAuthentication do
       authenticate_certificate_client(config, policy, client, client_id, certificate)
     else
       {:error, :temporarily_unavailable} -> {:error, cimd_unavailable_error()}
-      _other -> {:error, error(@error_invalid_client, @client_auth_failed)}
+      {:error, :not_found} -> {:error, error(@error_invalid_client, @client_auth_failed, :client_unknown)}
+      {:error, :revoked} -> {:error, error(@error_invalid_client, @client_auth_failed, :client_revoked)}
+      {:error, %OAuthError{} = err} -> {:error, err}
     end
   end
 
@@ -974,7 +1054,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
       {:error, _reason} ->
         Logger.warning("AttestoPhoenix client mTLS metadata callback reported an error; client authentication denied")
 
-        {:error, error(@error_invalid_client, @client_auth_failed)}
+        {:error, error(@error_invalid_client, @client_auth_failed, :client_mtls_invalid)}
     end
   end
 
@@ -988,7 +1068,8 @@ defmodule AttestoPhoenix.ClientAuthentication do
          {:ok, result} <- result(config, client, client_id, method) do
       {:ok, result}
     else
-      _other -> {:error, error(@error_invalid_client, @client_auth_failed)}
+      {:error, %OAuthError{} = err} -> {:error, err}
+      _other -> {:error, error(@error_invalid_client, @client_auth_failed, :client_mtls_invalid)}
     end
   end
 
@@ -1000,7 +1081,9 @@ defmodule AttestoPhoenix.ClientAuthentication do
          {:ok, result} <- result(config, client, client_id, :none) do
       {:ok, result}
     else
-      _other -> {:error, error(@error_invalid_client, @client_auth_failed)}
+      false -> {:error, error(@error_invalid_client, @client_auth_failed, :client_not_public)}
+      {:error, %OAuthError{} = err} -> {:error, err}
+      _other -> {:error, error(@error_invalid_client, @client_auth_failed, :client_mtls_invalid)}
     end
   end
 
@@ -1074,6 +1157,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
   defp wallet_attestation_challenge_error(%Config{wallet_attestation_challenge_store: store} = config) do
     OAuthError.new(:use_attestation_challenge, "a fresh Client Attestation Challenge is required",
       status: 400,
+      reason: :client_attestation_challenge_required,
       headers: [{"oauth-client-attestation-challenge", NonceStore.issue(config, store)}]
     )
   end
@@ -1153,12 +1237,19 @@ defmodule AttestoPhoenix.ClientAuthentication do
       {:ok, result}
     else
       {:error, :temporarily_unavailable} -> {:error, cimd_unavailable_error()}
-      _other -> {:error, error(@error_invalid_client, @client_auth_failed)}
+      {:error, :not_found} -> {:error, error(@error_invalid_client, @client_auth_failed, :client_unknown)}
+      {:error, :revoked} -> {:error, error(@error_invalid_client, @client_auth_failed, :client_revoked)}
+      false -> {:error, error(@error_invalid_client, @client_auth_failed, :client_not_public)}
+      {:error, %OAuthError{} = err} -> {:error, err}
+      _other -> {:error, error(@error_invalid_client, @client_auth_failed, :client_unknown)}
     end
   end
 
   defp cimd_unavailable_error do
-    OAuthError.new(:temporarily_unavailable, "client metadata temporarily unavailable", status: 503)
+    OAuthError.new(:temporarily_unavailable, "client metadata temporarily unavailable",
+      status: 503,
+      reason: :client_metadata_unavailable
+    )
   end
 
   # Resolve a client through the same registry/CIMD path used by authentication.
@@ -1205,7 +1296,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
   defp resolve_store_client(config, client_id) do
     case Config.client_store_load(config, client_id) do
       {:ok, client} -> {:ok, client}
-      {:error, reason} when reason in [:not_found, :revoked] -> {:error, :not_found}
+      {:error, reason} when reason in [:not_found, :revoked] -> {:error, reason}
     end
   end
 
@@ -1259,15 +1350,15 @@ defmodule AttestoPhoenix.ClientAuthentication do
       case resolved_client_id(config, client) do
         nil -> {:ok, authenticated_result(client, presented_client_id, method)}
         ^presented_client_id -> {:ok, authenticated_result(client, presented_client_id, method)}
-        _other -> {:error, error(@error_invalid_client, @client_auth_failed)}
+        _other -> {:error, error(@error_invalid_client, @client_auth_failed, :client_id_mismatch)}
       end
     else
-      {:error, error(@error_invalid_client, @client_auth_failed)}
+      {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_mismatch)}
     end
   end
 
   defp result(_config, _client, _presented_client_id, _method) do
-    {:error, error(@error_invalid_client, @client_auth_failed)}
+    {:error, error(@error_invalid_client, @client_auth_failed, :client_unknown)}
   end
 
   defp authenticated_result(client, presented_client_id, method) do
@@ -1331,8 +1422,8 @@ defmodule AttestoPhoenix.ClientAuthentication do
   defp invoke(nil, _args), do: :no_callback
   defp invoke(callback, args), do: Callback.invoke(callback, args)
 
-  defp error(code, description) do
-    OAuthError.new(code_atom(code), description, status: 400)
+  defp error(code, description, reason) do
+    OAuthError.new(code_atom(code), description, status: 400, reason: reason)
   end
 
   defp code_atom(@error_invalid_request), do: :invalid_request

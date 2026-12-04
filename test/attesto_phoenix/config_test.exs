@@ -272,7 +272,43 @@ defmodule AttestoPhoenix.ConfigTest do
       assert Config.refresh_store_backend(cfg) == nil
       assert Config.client_auth_method_validation(cfg) == :runtime
       assert Config.client_secret_auth_method_policy(cfg) == :strict
+      assert cfg.access_token_keystore == nil
+      refute cfg.post_quantum_signatures
       refute Map.has_key?(cfg, :oauth_body_guard)
+    end
+
+    test "passes an explicit post-quantum signature policy to core" do
+      cfg = config(post_quantum_signatures: true)
+
+      assert Config.to_attesto_config(cfg,
+               principal_kinds: [Attesto.PrincipalKind.new("client", "oc_")]
+             ).post_quantum_signatures
+
+      assert_raise ArgumentError, ~r/:post_quantum_signatures must be true or false/, fn ->
+        config(post_quantum_signatures: :enabled)
+      end
+    end
+
+    test "passes a dedicated access-token keystore to core and validates its contract" do
+      assert Config.access_token_keystore(config()) == Keystore
+
+      cfg = config(access_token_keystore: VcKeystore)
+
+      core =
+        Config.to_attesto_config(cfg,
+          principal_kinds: [Attesto.PrincipalKind.new("client", "oc_")]
+        )
+
+      assert cfg.keystore == Keystore
+      assert Config.access_token_keystore(cfg) == VcKeystore
+      assert core.keystore == Keystore
+      assert Attesto.Config.access_token_keystore(core) == VcKeystore
+
+      for invalid <- [EmptyModule, "not_a_module", 42] do
+        assert_raise ArgumentError, fn ->
+          config(access_token_keystore: invalid)
+        end
+      end
     end
 
     test "validates explicit registration and diagnostic policies" do
@@ -3294,6 +3330,22 @@ defmodule AttestoPhoenix.ConfigTest do
 
       assert_raise ArgumentError, ~r/must not share keys with :keystore/, fn ->
         config(keystore: SharedSigningKeystore, credential_encryption_keystore: SameKeyEncKeystore)
+      end
+
+      assert_raise ArgumentError, ~r/must be distinct from :access_token_keystore/, fn ->
+        config(
+          keystore: DistinctEncKeystore,
+          access_token_keystore: SharedSigningKeystore,
+          credential_encryption_keystore: SharedSigningKeystore
+        )
+      end
+
+      assert_raise ArgumentError, ~r/must not share keys with :access_token_keystore/, fn ->
+        config(
+          keystore: DistinctEncKeystore,
+          access_token_keystore: SharedSigningKeystore,
+          credential_encryption_keystore: SameKeyEncKeystore
+        )
       end
 
       cfg = config(keystore: SharedSigningKeystore, credential_encryption_keystore: DistinctEncKeystore)

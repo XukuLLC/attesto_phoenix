@@ -119,10 +119,35 @@ defmodule AttestoPhoenix.AuthorizationServer.Metadata do
     |> put_revocation_auth_signing_alg_values_supported(config)
   end
 
+  @doc false
+  @spec id_token_signing_alg_values(Config.t()) :: [String.t()]
+  def id_token_signing_alg_values(%Config{keystore: keystore}) do
+    classical_keystore_signing_algs(keystore, ["RS256"])
+  end
+
+  @doc false
+  @spec classical_keystore_signing_algs(module(), [String.t()]) :: [String.t()]
+  def classical_keystore_signing_algs(keystore, fallback \\ []) when is_atom(keystore) and is_list(fallback) do
+    keystore
+    |> SigningAlg.keystore_algs()
+    |> Enum.reject(&SigningAlg.post_quantum_alg?/1)
+    |> case do
+      [] -> fallback
+      algs -> algs
+    end
+  end
+
   defp signing_alg_values(metadata, config, opts) do
-    Keyword.get(opts, :signing_alg_values) ||
-      Map.get(metadata, "id_token_signing_alg_values_supported") ||
-      SigningAlg.keystore_algs(config.keystore)
+    case Keyword.get(opts, :signing_alg_values) do
+      algs when is_list(algs) ->
+        algs
+
+      _nil ->
+        case Map.get(metadata, "id_token_signing_alg_values_supported") do
+          algs when is_list(algs) -> Enum.reject(algs, &SigningAlg.post_quantum_alg?/1)
+          _nil -> classical_keystore_signing_algs(config.keystore)
+        end
+    end
   end
 
   defp refresh_expiration_types(%Config{refresh_token_expiration_metadata: true}), do: ["token_timeout"]

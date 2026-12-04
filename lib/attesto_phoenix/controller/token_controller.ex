@@ -53,7 +53,7 @@ defmodule AttestoPhoenix.Controller.TokenController do
   alias AttestoPhoenix.AuthorizationServer.SenderConstraint
   alias AttestoPhoenix.AuthorizationServer.Token
   alias AttestoPhoenix.AuthorizationServer.Token.Request
-  alias AttestoPhoenix.{ClientAuthentication, Config, Event, OAuthError, RequestContext}
+  alias AttestoPhoenix.{ClientAuthentication, Config, Event, OAuthError, RequestContext, Telemetry}
   alias AttestoPhoenix.ClientAuthentication.ErrorContext
   alias AttestoPhoenix.Controller.QueryParameterGuard
   alias Plug.Conn.Unfetched
@@ -85,20 +85,30 @@ defmodule AttestoPhoenix.Controller.TokenController do
   """
   @spec create(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def create(conn, params) do
-    config = Config.resolve!(conn)
-    conn = OAuthError.no_store(conn, config)
+    body_params = request_body_params(conn, params)
 
-    with :ok <- require_token_content_type(conn),
-         :ok <- QueryParameterGuard.reject(conn),
-         :ok <- reject_multiple_dpop_proofs(conn) do
-      create_transport_checked(config, conn, params)
-    else
-      {:error, :query_parameters_not_allowed} ->
-        deny(config, conn, request_body_params(conn, params), nil, QueryParameterGuard.error())
+    start_meta = %{
+      grant_type: optional_param(body_params, "grant_type"),
+      client_id: optional_param(body_params, "client_id") || Telemetry.basic_client_id(conn)
+    }
 
-      {:error, %OAuthError{} = err} ->
-        deny(config, conn, request_body_params(conn, params), nil, err)
-    end
+    Telemetry.span(:token, start_meta, fn ->
+      config = Config.resolve!(conn)
+      conn = OAuthError.no_store(conn, config)
+
+      with :ok <- require_token_content_type(conn),
+           :ok <- QueryParameterGuard.reject(conn),
+           :ok <- reject_multiple_dpop_proofs(conn) do
+        create_transport_checked(config, conn, params)
+      else
+        {:error, :query_parameters_not_allowed} ->
+          err = OAuthError.with_reason(QueryParameterGuard.error(), :query_parameters_not_allowed)
+          deny(config, conn, body_params, nil, err)
+
+        {:error, %OAuthError{} = err} ->
+          deny(config, conn, body_params, nil, err)
+      end
+    end)
   end
 
   defp require_token_content_type(conn) do
@@ -107,10 +117,13 @@ defmodule AttestoPhoenix.Controller.TokenController do
         :ok
 
       nil ->
-        {:error, error(@error_invalid_request, "missing Content-Type")}
+        {:error, error(@error_invalid_request, "missing Content-Type", reason: :missing_content_type)}
 
       content_type ->
-        {:error, error(@error_invalid_request, unsupported_content_type_description(content_type))}
+        {:error,
+         error(@error_invalid_request, unsupported_content_type_description(content_type),
+           reason: :unsupported_content_type
+         )}
     end
   end
 
@@ -148,7 +161,7 @@ defmodule AttestoPhoenix.Controller.TokenController do
   defp reject_multiple_dpop_proofs(conn) do
     case get_req_header(conn, @dpop_request_header) do
       [_, _ | _] ->
-        {:error, error(@error_invalid_dpop_proof, "Multiple DPoP proof JWTs in request")}
+        {:error, error(@error_invalid_dpop_proof, "Multiple DPoP proof JWTs in request", reason: :multiple_dpop_proofs)}
 
       _ ->
         :ok
@@ -162,7 +175,7 @@ defmodule AttestoPhoenix.Controller.TokenController do
 
       {:error, :insecure_transport} ->
         # RFC 6749 §3.2 / §10.1: the token endpoint requires TLS.
-        deny(config, conn, params, nil, error(@error_invalid_request, "TLS required"))
+        deny(config, conn, params, nil, error(@error_invalid_request, "TLS required", reason: :insecure_transport))
     end
   end
 
@@ -176,19 +189,22 @@ defmodule AttestoPhoenix.Controller.TokenController do
   defp create_checked(config, conn, params) do
     case authenticate_client(config, conn, params) do
       {:ok, %ClientAuthentication.Result{} = result} ->
+        Telemetry.put_context(:token, %{client_id: result.client_id})
         create_authenticated(config, conn, params, result)
 
-      {:error, %OAuthError{} = err} ->
+      {:error, %OAuthError{} = err, %ErrorContext{} = context} ->
+        Telemetry.put_context(:token, %{client_id: context.client_id})
         # Authenticate before consulting grant state. This preserves the token
         # endpoint's generic client-authentication failure and avoids exposing
         # whether an attacker-supplied authorization code is DPoP-bound.
-        deny(config, conn, params, nil, err)
+        deny(config, conn, params, context.client_id, err)
     end
   end
 
   defp create_authenticated(config, conn, params, %ClientAuthentication.Result{} = result) do
     case fetch_grant_type(params) do
       {:ok, grant_type} ->
+        Telemetry.put_context(:token, %{grant_type: grant_type})
         issue(config, conn, params, result, grant_type)
 
       {:error, %OAuthError{} = err} ->
@@ -206,13 +222,32 @@ defmodule AttestoPhoenix.Controller.TokenController do
       {:ok, response, events} ->
         emit_all(config, events)
 
-        conn
-        |> put_status(:ok)
-        |> json(response)
+        conn =
+          conn
+          |> put_status(:ok)
+          |> json(response)
+
+        {conn,
+         %{
+           outcome: :ok,
+           grant_type: grant_type,
+           client_id: result.client_id,
+           status: conn.status || 200
+         }}
 
       {:error, %OAuthError{} = err, events} ->
         emit_all(config, events)
-        render_error(conn, config, err)
+        conn = render_error(conn, config, err)
+
+        {conn,
+         %{
+           outcome: :error,
+           grant_type: grant_type,
+           error: err.error,
+           reason: err.reason || err.error,
+           client_id: result.client_id,
+           status: conn.status || err.status
+         }}
     end
   end
 
@@ -282,7 +317,7 @@ defmodule AttestoPhoenix.Controller.TokenController do
         {:ok, result}
 
       {:error, %OAuthError{} = err, %ErrorContext{} = context} ->
-        {:error, token_endpoint_client_auth_error(config, err, context)}
+        {:error, token_endpoint_client_auth_error(config, err, context), context}
     end
   end
 
@@ -310,7 +345,8 @@ defmodule AttestoPhoenix.Controller.TokenController do
 
   defp fetch_grant_type(%{"grant_type" => gt}) when is_binary(gt) and gt != "", do: {:ok, gt}
 
-  defp fetch_grant_type(_params), do: {:error, error(@error_invalid_request, "missing grant_type")}
+  defp fetch_grant_type(_params),
+    do: {:error, error(@error_invalid_request, "missing grant_type", reason: :missing_grant_type)}
 
   # ── Audit / telemetry ────────────────────────────────────────────────────
 
@@ -328,11 +364,12 @@ defmodule AttestoPhoenix.Controller.TokenController do
   defp deny(config, conn, params, authenticated_client_id, %OAuthError{} = err) do
     code = Atom.to_string(err.error)
     client_id = denial_client_id(conn, params, authenticated_client_id)
+    grant_type = optional_param(params, "grant_type")
 
     Event.emit(config, :token_denied, %{
       client_id: client_id,
       scope: optional_param(params, "scope"),
-      grant_type: optional_param(params, "grant_type"),
+      grant_type: grant_type,
       result: code,
       metadata:
         %{
@@ -348,7 +385,17 @@ defmodule AttestoPhoenix.Controller.TokenController do
         |> Map.new()
     })
 
-    render_error(conn, config, err)
+    conn = render_error(conn, config, err)
+
+    {conn,
+     %{
+       outcome: :error,
+       grant_type: grant_type,
+       error: err.error,
+       reason: err.reason || err.error,
+       client_id: client_id,
+       status: conn.status || err.status
+     }}
   end
 
   defp denial_client_id(_conn, _params, client_id) when is_binary(client_id) and client_id != "", do: client_id
@@ -392,7 +439,9 @@ defmodule AttestoPhoenix.Controller.TokenController do
   # `%AttestoPhoenix.OAuthError{}` (the shape the core and the
   # `ClientAuthentication` core also return). `code` is a compile-time
   # RFC 6749 §5.2 error-code atom passed straight to `OAuthError.new/3`.
-  defp error(code, description), do: OAuthError.new(code, description, status: 400)
+  defp error(code, description, opts) do
+    OAuthError.new(code, description, status: 400, reason: Keyword.get(opts, :reason))
+  end
 
   defp optional_param(params, key) do
     case params[key] do
