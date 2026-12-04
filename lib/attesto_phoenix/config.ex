@@ -34,6 +34,13 @@ defmodule AttestoPhoenix.Config do
       signing key and the verification keys published via JWKS. Use a static
       keystore or a host KMS/HSM/Vault-backed implementation; per-key `alg`
       metadata is supported by the core keystore behaviour.
+    * `:access_token_keystore` - optional dedicated access-token keystore;
+      defaults to `:keystore`. Configure an AKP keystore here to move access
+      tokens to ML-DSA while ID tokens, JARM, logout tokens, and signed
+      introspection remain on the general keystore.
+    * `:post_quantum_signatures` - boolean (default `false`) explicitly
+      enabling RFC 9964 ML-DSA access-token verification in the derived
+      `Attesto.Config`. This does not widen FAPI client-signature policy.
     * `:vc_keystore` - the keystore used to sign issued Verifiable Credentials;
       defaults to `:keystore`. Configure a separate EC/ES256 keystore here to
       issue ES256-signed credentials (e.g. for HAIP) while ID tokens keep their
@@ -1466,6 +1473,7 @@ defmodule AttestoPhoenix.Config do
   defstruct [
     :issuer,
     :keystore,
+    :access_token_keystore,
     :vc_keystore,
     :repo,
     :load_client,
@@ -1638,6 +1646,7 @@ defmodule AttestoPhoenix.Config do
     interaction_max_entries: 8_192,
     par_max_record_bytes: 262_144,
     dpop_enabled: true,
+    post_quantum_signatures: false,
     dpop_nonce_required: false,
     mtls_enabled: false,
     registration_enabled: false,
@@ -1670,6 +1679,7 @@ defmodule AttestoPhoenix.Config do
   @type t :: %__MODULE__{
           issuer: String.t(),
           keystore: module(),
+          access_token_keystore: module() | nil,
           vc_keystore: module() | nil,
           repo: module(),
           load_client: callback(),
@@ -1801,6 +1811,7 @@ defmodule AttestoPhoenix.Config do
           interaction_max_entries: pos_integer(),
           par_max_record_bytes: pos_integer(),
           dpop_enabled: boolean(),
+          post_quantum_signatures: boolean(),
           dpop_nonce_required: boolean(),
           mtls_enabled: boolean(),
           mtls_endpoint_aliases: %{optional(String.t()) => String.t()} | nil,
@@ -2422,6 +2433,11 @@ defmodule AttestoPhoenix.Config do
   @doc "The configured keystore used for ID-token and authorization-server signing."
   @spec keystore(t()) :: module()
   def keystore(%__MODULE__{keystore: keystore}), do: keystore
+
+  @doc "The access-token keystore, falling back to the general server keystore."
+  @spec access_token_keystore(t()) :: module()
+  def access_token_keystore(%__MODULE__{access_token_keystore: nil, keystore: keystore}), do: keystore
+  def access_token_keystore(%__MODULE__{access_token_keystore: keystore}), do: keystore
 
   @doc """
   The keystore used to sign issued Verifiable Credentials; defaults to
@@ -3344,6 +3360,8 @@ defmodule AttestoPhoenix.Config do
       issuer: config.issuer,
       audience: config.audience,
       keystore: config.keystore,
+      access_token_keystore: config.access_token_keystore,
+      post_quantum_signatures: config.post_quantum_signatures,
       default_lifetime_seconds: config.access_token_ttl,
       token_endpoint_path: token_path(config)
     ]
@@ -5108,6 +5126,7 @@ defmodule AttestoPhoenix.Config do
     validate_wallet_attestation_challenge_store!(config.wallet_attestation_challenge_store)
     validate_key_attestation!(config)
     validate_credential_encryption!(config)
+    validate_access_token_keystore!(config.access_token_keystore)
     validate_authorization_grant_id_claim!(config)
     validate_authorization_code_private_context!(config)
     validate_supported_value_lists!(config)
@@ -5847,6 +5866,7 @@ defmodule AttestoPhoenix.Config do
     :authorization_response_iss,
     :require_https,
     :dpop_enabled,
+    :post_quantum_signatures,
     :dpop_nonce_required,
     :mtls_enabled,
     :registration_enabled
@@ -6651,7 +6671,14 @@ defmodule AttestoPhoenix.Config do
             )
 
             _metadata = Attesto.CredentialEncryption.request_metadata(module, encryption_required: required)
-            validate_credential_encryption_keystore_distinct!(config.keystore, module)
+            validate_credential_encryption_keystore_distinct!(config.keystore, module, :keystore)
+
+            validate_credential_encryption_keystore_distinct!(
+              config.access_token_keystore,
+              module,
+              :access_token_keystore
+            )
+
             :ok
         end
 
@@ -6662,15 +6689,34 @@ defmodule AttestoPhoenix.Config do
     end
   end
 
-  defp validate_credential_encryption_keystore_distinct!(signing_keystore, enc_keystore) do
+  defp validate_access_token_keystore!(nil), do: :ok
+
+  defp validate_access_token_keystore!(module) when is_atom(module) do
+    Attesto.Keystore.validate!(module)
+  rescue
+    error in ArgumentError ->
+      reraise ArgumentError,
+              [message: "AttestoPhoenix.Config: :access_token_keystore is invalid: #{Exception.message(error)}"],
+              __STACKTRACE__
+  end
+
+  defp validate_access_token_keystore!(other) do
+    raise ArgumentError,
+          "AttestoPhoenix.Config: :access_token_keystore must be a module implementing Attesto.Keystore or nil; " <>
+            "got #{inspect(other)}."
+  end
+
+  defp validate_credential_encryption_keystore_distinct!(nil, _enc_keystore, _label), do: :ok
+
+  defp validate_credential_encryption_keystore_distinct!(signing_keystore, enc_keystore, label) do
     if signing_keystore == enc_keystore do
       raise ArgumentError,
-            "AttestoPhoenix.Config: :credential_encryption_keystore must be distinct from :keystore (#{inspect(enc_keystore)})."
+            "AttestoPhoenix.Config: :credential_encryption_keystore must be distinct from #{inspect(label)} (#{inspect(enc_keystore)})."
     end
 
     if not MapSet.disjoint?(keystore_kids(signing_keystore), keystore_kids(enc_keystore)) do
       raise ArgumentError,
-            "AttestoPhoenix.Config: :credential_encryption_keystore must not share keys with :keystore."
+            "AttestoPhoenix.Config: :credential_encryption_keystore must not share keys with #{inspect(label)}."
     end
   end
 
@@ -6680,7 +6726,10 @@ defmodule AttestoPhoenix.Config do
       |> prepend_exported(module, :signing_pem)
       |> concat_exported(module, :verification_pems)
 
-    jwks = prepend_exported([], module, :signing_jwk)
+    jwks =
+      []
+      |> prepend_exported(module, :signing_jwk)
+      |> concat_exported(module, :verification_jwks)
 
     pem_kids = Enum.flat_map(pems, &safe_pem_kid/1)
     jwk_kids = Enum.flat_map(jwks, &safe_jwk_kid/1)
@@ -6723,7 +6772,7 @@ defmodule AttestoPhoenix.Config do
 
   defp safe_pem_kid(_), do: []
 
-  defp safe_jwk_kid(%JOSE.JWK{} = jwk) do
+  defp safe_jwk_kid(jwk) when is_struct(jwk, JOSE.JWK) or is_map(jwk) do
     case Attesto.Thumbprint.of_jwk(jwk) do
       {:ok, kid} -> [kid]
       _ -> []

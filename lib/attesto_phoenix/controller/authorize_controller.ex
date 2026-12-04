@@ -130,7 +130,18 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
   import Plug.Conn
 
   alias Attesto.{Secret, SessionState}
-  alias AttestoPhoenix.{AuthorizationRefusal, BrowserState, Callback, Config, Event, LogMetadata, RequestContext}
+
+  alias AttestoPhoenix.{
+    AuthorizationRefusal,
+    BrowserState,
+    Callback,
+    Config,
+    Event,
+    LogMetadata,
+    RequestContext,
+    Telemetry
+  }
+
   alias AttestoPhoenix.AuthorizationServer.{Authorize, RequestPolicy}
   alias AttestoPhoenix.Controller.ErrorRender
   alias AttestoPhoenix.Interaction
@@ -144,6 +155,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
   @error_server_error "server_error"
   @host_failures [:server_error, :temporarily_unavailable]
   @resumed_private_key :attesto_phoenix_resumed_interaction
+  @telemetry_outcome_key :attesto_phoenix_authorization_telemetry
 
   # RFC 9126 §2.3: the PAR `request_uri` is no longer usable. Reported at
   # completion (by redirect, the request is already validated) when the
@@ -173,6 +185,14 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
   """
   @spec authorize(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def authorize(conn, params) do
+    Telemetry.span(:authorization, %{client_id: Map.get(params, "client_id")}, fn ->
+      conn = do_authorize(conn, params)
+      {outcome, conn} = pop_telemetry_outcome(conn)
+      {conn, outcome}
+    end)
+  end
+
+  defp do_authorize(conn, params) do
     conn = put_private(conn, :attesto_phoenix_authorization_arrived_at, System.system_time(:second))
     config = Config.resolve!(conn)
     # `par: false` with a configuration that requires PAR cannot serve any
@@ -226,10 +246,13 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
 
   defp authorize_params(conn, config, params) do
     conn = put_private(conn, :attesto_phoenix_authorization_client_id, params["client_id"])
+    Telemetry.put_context(:authorization, %{client_id: params["client_id"]})
 
     with :ok <- RequestContext.check_https(conn, config),
          :ok <- RequestContext.check_embedded_user_agent(conn, config),
          {:ok, prepared} <- Authorize.prepare_request(config, params, resumed(conn)) do
+      Telemetry.put_context(:authorization, %{client_id: prepared.request.client_id})
+
       conn
       |> stash_par_request_uri(prepared.par_request_uri)
       |> stash_credential_configuration_ids(prepared.credential_configuration_ids)
@@ -261,7 +284,8 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
       {:error, {:scope_refused, request, error_code}} ->
         # RFC 6749 §4.1.2.1 `invalid_scope` / RFC 8707 §2 `invalid_target`: the
         # host's scope policy refused a fully validated request.
-        emit_error(conn, config, request, error_code)
+        reason = if error_code == "invalid_target", do: :resource_not_allowed, else: :invalid_scope
+        emit_error(conn, config, request, error_code, true, reason)
     end
   end
 
@@ -315,7 +339,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
           emit_error(conn, config, request, @error_login_required)
         else
           Logger.error("authenticate_resource_owner returned {:none} without prompt=none")
-          emit_error(conn, config, request, @error_server_error)
+          emit_error(conn, config, request, @error_server_error, true, :authenticate_callback_invalid)
         end
 
       {:halt, halted_conn} ->
@@ -331,7 +355,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
         if prompt_none? do
           emit_error(conn, config, request, @error_login_required)
         else
-          halted_conn
+          maybe_put_interaction_outcome(halted_conn, request.client_id, :authentication_interaction)
         end
 
       {:error, reason}
@@ -342,7 +366,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
         # blocker is neither specifically login nor consent), and it is reported
         # by redirect like the prompt=none conversions above.
         error_code = interaction_error_code(reason)
-        emit_error(conn, config, request, error_code)
+        emit_error(conn, config, request, error_code, true, reason)
 
       {:error, reason} when reason in @host_failures ->
         emit_host_failure(conn, config, request, reason)
@@ -352,7 +376,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
         # client error. Fail closed with the §4.1.2.1 server_error rather than
         # crash, and do not issue a code.
         Logger.error("authenticate_resource_owner callback returned an invalid result")
-        emit_error(conn, config, request, @error_server_error)
+        emit_error(conn, config, request, @error_server_error, true, :authenticate_callback_invalid)
     end
   end
 
@@ -366,13 +390,16 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
             run_consent(conn, config, client, request, subject, prompt_none?, dpop_jkt)
 
           {:error, reason} ->
-            emit_error(conn, config, request, Atom.to_string(reason))
+            emit_error(conn, config, request, Atom.to_string(reason), true, subject_scope_error_reason(reason))
         end
 
-      {:error, error_code} ->
-        emit_error(conn, config, request, error_code)
+      {:error, error_code, telemetry_reason} ->
+        emit_error(conn, config, request, error_code, true, telemetry_reason)
     end
   end
+
+  defp subject_scope_error_reason(:invalid_target), do: :resource_not_allowed
+  defp subject_scope_error_reason(_reason), do: :invalid_scope
 
   # OIDC Core §3.1.2.1: when the request carries `max_age`, the authentication
   # the host returned must be no older than that, and must carry an `auth_time`
@@ -400,14 +427,14 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
         :ok
 
       {:error, :max_age_exceeded} when prompt_none? ->
-        {:error, @error_login_required}
+        {:error, @error_login_required, :max_age_exceeded}
 
       {:error, reason} ->
         Logger.error("max_age was requested but the host returned an unusable authentication",
           reason: LogMetadata.term(reason)
         )
 
-        {:error, @error_server_error}
+        {:error, @error_server_error, :max_age_violation}
     end
   end
 
@@ -428,7 +455,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
           reason: LogMetadata.term(reason)
         )
 
-        {:error, @error_server_error}
+        {:error, @error_server_error, :prompt_login_violation}
     end
   end
 
@@ -460,7 +487,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
         if prompt_none? do
           emit_error(conn, config, request, @error_consent_required)
         else
-          halted_conn
+          maybe_put_interaction_outcome(halted_conn, request.client_id, :consent_interaction)
         end
 
       {:denied, _reason} ->
@@ -481,7 +508,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
 
       _other ->
         Logger.error("consent callback returned an invalid result")
-        emit_error(conn, config, request, @error_server_error)
+        emit_error(conn, config, request, @error_server_error, true, :consent_callback_invalid)
     end
   end
 
@@ -504,10 +531,10 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
     # error because this library does not render consent UI itself.
 
     if prompt_none? do
-      emit_error(conn, config, request, @error_consent_required)
+      emit_error(conn, config, request, @error_consent_required, true, :missing_public_client_consent)
     else
       Logger.error("public-client authorization requires an explicit :consent callback")
-      emit_error(conn, config, request, @error_server_error)
+      emit_error(conn, config, request, @error_server_error, true, :missing_public_client_consent)
     end
   end
 
@@ -529,7 +556,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
         # RFC 8707 §2.2: the client requested a resource this server does not
         # serve. A redirectable error (RFC 6749 §4.1.2.1) since the client is
         # already trusted at this point.
-        emit_error(conn, config, request, "invalid_target")
+        emit_error(conn, config, request, "invalid_target", true, :resource_not_allowed)
     end
   end
 
@@ -547,7 +574,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
         # login/consent - so no second code is minted from it. The request is
         # fully validated here (trusted redirect_uri), so report by redirect like
         # the other completion-phase failures.
-        emit_error(conn, config, request, @error_invalid_request_uri)
+        emit_error(conn, config, request, @error_invalid_request_uri, true, :par_request_uri_consumed)
     end
   end
 
@@ -590,7 +617,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
         # without the state the completion callback will demand would strand
         # the redemption.
         log_private_context_rejection(reason)
-        emit_error(conn, config, request, @error_server_error)
+        emit_error(conn, config, request, @error_server_error, true, :private_context_invalid)
     end
   end
 
@@ -619,14 +646,14 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
       {:error, %PhoenixOAuthError{} = refusal} ->
         # The host's `:authorization_code_issuance` callback refused.
         error_code = Authorize.issuance_refusal_code(refusal, request)
-        emit_error(conn, config, request, error_code)
+        emit_error(conn, config, request, error_code, true, refusal.reason)
 
       {:error, reason} ->
         # Issuance failing on a validated request is a server/config fault,
         # not a client error (RFC 6749 §4.1.2.1 server_error). Do not leak
         # detail.
         Logger.error("authorization code issuance failed", reason: LogMetadata.term(reason))
-        emit_error(conn, config, request, @error_server_error)
+        emit_error(conn, config, request, @error_server_error, true, :code_issuance_failed)
     end
   end
 
@@ -684,7 +711,15 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
 
         # Under prompt=none the caller converts this halt to login_required.
         # Count that final refusal once, preserving the existing response path.
-        {:halt, emit_error(conn, config, request, @error_server_error, @prompt_none not in request.prompt)}
+        {:halt,
+         emit_error(
+           conn,
+           config,
+           request,
+           @error_server_error,
+           @prompt_none not in request.prompt,
+           :authenticate_callback_missing
+         )}
 
       callback ->
         Callback.invoke(callback, [conn, request, auth_opts(conn, request)])
@@ -760,14 +795,33 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
     # success response is just the redirect.
     {conn, session_state} = maybe_session_state(conn, config, request, subject)
 
-    emit_response(
-      conn,
-      config,
-      request.redirect_uri,
-      request.response_mode,
-      request.client_id,
-      drop_nil(%{"code" => code, "state" => request.state, "session_state" => session_state})
-    )
+    {conn, disposition} =
+      emit_response(
+        conn,
+        config,
+        request.redirect_uri,
+        request.response_mode,
+        request.client_id,
+        drop_nil(%{"code" => code, "state" => request.state, "session_state" => session_state})
+      )
+
+    if disposition == :bad_form_post_uri do
+      put_telemetry_outcome(conn, %{
+        outcome: :error,
+        disposition: :direct,
+        error: "invalid_request",
+        reason: :invalid_redirect_uri,
+        client_id: request.client_id,
+        status: conn.status || 400
+      })
+    else
+      put_telemetry_outcome(conn, %{
+        outcome: :ok,
+        disposition: disposition,
+        client_id: request.client_id,
+        status: conn.status || if(disposition == :redirect, do: 302, else: 200)
+      })
+    end
   end
 
   # OIDC Session Management 1.0 §2: a successful Authentication Response MUST
@@ -813,19 +867,22 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
 
   # RFC 6749 §4.1.2.1: error reported once the client/redirect_uri is trusted,
   # where the validated request (and so its response_mode) is known.
-  defp emit_error(conn, config, request, error_code, emit_event? \\ true) do
+  defp emit_error(conn, config, request, error_code, emit_event? \\ true, telemetry_reason \\ nil) do
     if emit_event? do
       AuthorizationRefusal.emit(conn, config, error_code, error_code, request.client_id)
     end
 
-    emit_response(
-      conn,
-      config,
-      request.redirect_uri,
-      request.response_mode,
-      request.client_id,
-      drop_nil(%{"error" => error_code, "state" => request.state})
-    )
+    {conn, disposition} =
+      emit_response(
+        conn,
+        config,
+        request.redirect_uri,
+        request.response_mode,
+        request.client_id,
+        drop_nil(%{"error" => error_code, "state" => request.state})
+      )
+
+    record_response_error_outcome(conn, disposition, error_code, telemetry_reason, request.client_id)
   end
 
   # RFC 6749 §4.1.2.1: error surfaced from Attesto.AuthorizationRequest as a
@@ -833,34 +890,63 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
   # and the client_id (JARM audience) when the client is trusted; absent those,
   # query encoding is used.
   defp emit_redirect_error(conn, config, error) do
+    client_id = Map.get(error, :client_id) || conn.private[:attesto_phoenix_authorization_client_id]
     AuthorizationRefusal.emit(conn, config, error.error, error.error, Map.get(error, :client_id))
 
-    emit_response(
-      conn,
-      config,
-      error.redirect_uri,
-      Map.get(error, :response_mode),
-      Map.get(error, :client_id),
-      drop_nil(%{
-        "error" => error.error,
-        "error_description" => Map.get(error, :error_description),
-        "state" => error.state
-      })
-    )
+    {conn, disposition} =
+      emit_response(
+        conn,
+        config,
+        error.redirect_uri,
+        Map.get(error, :response_mode),
+        Map.get(error, :client_id),
+        drop_nil(%{
+          "error" => error.error,
+          "error_description" => Map.get(error, :error_description),
+          "state" => error.state
+        })
+      )
+
+    record_response_error_outcome(conn, disposition, error.error, Map.get(error, :reason), client_id)
+  end
+
+  defp record_response_error_outcome(conn, :bad_form_post_uri, _error_code, _reason, client_id) do
+    put_telemetry_outcome(conn, %{
+      outcome: :error,
+      disposition: :direct,
+      error: "invalid_request",
+      reason: :invalid_redirect_uri,
+      client_id: client_id,
+      status: conn.status || 400
+    })
+  end
+
+  defp record_response_error_outcome(conn, disposition, error_code, reason, client_id) do
+    put_telemetry_outcome(conn, %{
+      outcome: :error,
+      disposition: disposition,
+      error: error_code,
+      reason: reason,
+      client_id: client_id,
+      status: conn.status || if(disposition == :redirect, do: 302, else: 200)
+    })
   end
 
   defp emit_response(conn, config, redirect_uri, response_mode, client_id, params) do
     case Authorize.build_response(config, redirect_uri, response_mode, client_id, params) do
       {:redirect, location} ->
-        conn
-        |> put_resp_header("location", location)
-        |> send_resp(:found, "")
+        conn =
+          conn
+          |> put_resp_header("location", location)
+          |> send_resp(:found, "")
+
+        {conn, :redirect}
 
       {:form_post, action_uri, fields} ->
-        deliver_form_post(conn, action_uri, fields)
+        {deliver_form_post(conn, action_uri, fields), :form_post}
 
       {:bad_form_post_uri, mode} ->
-        send_resp(conn, :bad_request, "invalid redirect_uri for #{mode}")
+        {send_resp(conn, :bad_request, "invalid redirect_uri for #{mode}"), :bad_form_post_uri}
     end
   end
 
@@ -922,14 +1008,27 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
   defp render_direct_error(conn, config, reason) do
     description = direct_error_description(Callback.map_value(%{reason: reason}, :reason))
     code = direct_error_code(reason)
-    AuthorizationRefusal.emit(conn, config, code, reason)
+    AuthorizationRefusal.emit(conn, config, code, refusal_reason(reason))
     status = if reason == :client_metadata_unavailable, do: 503, else: 400
 
-    case config.render_authorization_error do
-      nil -> render_default_direct_error(conn, status, code, description)
-      callback -> render_host_direct_error(conn, callback, status, code, description)
-    end
+    conn =
+      case config.render_authorization_error do
+        nil -> render_default_direct_error(conn, status, code, description)
+        callback -> render_host_direct_error(conn, callback, status, code, description)
+      end
+
+    put_telemetry_outcome(conn, %{
+      outcome: :error,
+      disposition: :direct,
+      error: code,
+      reason: reason,
+      client_id: conn.private[:attesto_phoenix_authorization_client_id] || Map.get(conn.params, "client_id"),
+      status: conn.status || status
+    })
   end
+
+  defp refusal_reason(reason) when reason in [:client_unknown, :client_revoked], do: :invalid_client_id
+  defp refusal_reason(reason), do: reason
 
   # The host's page for a non-redirectable error (RFC 6749 §4.1.2.1). It is
   # handed the code and the library's own reason text, never a request
@@ -1030,6 +1129,8 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
     do: "authorization requests from an embedded user agent are not permitted; use the system browser"
 
   defp direct_error_description(:invalid_client_id), do: "client_id is invalid"
+  defp direct_error_description(:client_unknown), do: "client_id is invalid"
+  defp direct_error_description(:client_revoked), do: "client_id is invalid"
   defp direct_error_description(:client_metadata_unavailable), do: "client metadata is temporarily unavailable"
   defp direct_error_description(:missing_redirect_uri), do: "redirect_uri is required"
   defp direct_error_description(:invalid_redirect_uri), do: "redirect_uri is invalid"
@@ -1073,5 +1174,28 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
       client_id: client_id,
       metadata: %{client_ip: RequestContext.client_ip(conn, config)}
     })
+  end
+
+  defp put_telemetry_outcome(conn, meta), do: put_private(conn, @telemetry_outcome_key, meta)
+
+  defp maybe_put_interaction_outcome(conn, client_id, reason) do
+    if Map.has_key?(conn.private, @telemetry_outcome_key) do
+      conn
+    else
+      put_telemetry_outcome(conn, %{
+        outcome: :interaction,
+        disposition: :interaction,
+        reason: reason,
+        client_id: client_id,
+        status: conn.status || 302
+      })
+    end
+  end
+
+  defp pop_telemetry_outcome(conn) do
+    {outcome, private} =
+      Map.pop(conn.private, @telemetry_outcome_key, %{outcome: :error, disposition: :direct, status: conn.status || 400})
+
+    {outcome, %{conn | private: private}}
   end
 end

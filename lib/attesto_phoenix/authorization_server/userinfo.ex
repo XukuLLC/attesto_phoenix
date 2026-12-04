@@ -25,6 +25,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Userinfo do
 
   alias Attesto.Scope
   alias Attesto.SignedUserInfo
+  alias AttestoPhoenix.AuthorizationServer.Metadata
   alias AttestoPhoenix.AuthorizationServer.SubjectIdentifier
   alias AttestoPhoenix.Callback
   alias AttestoPhoenix.ClientIdMetadata
@@ -171,7 +172,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Userinfo do
   """
   @spec signing_alg_values(Config.t()) :: [String.t()] | nil
   def signing_alg_values(%Config{} = config) do
-    if signed_responses?(config), do: SignedUserInfo.signing_algs(config.keystore)
+    if signed_responses?(config), do: Metadata.id_token_signing_alg_values(config)
   end
 
   @doc """

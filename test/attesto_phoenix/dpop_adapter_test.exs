@@ -98,6 +98,17 @@ defmodule AttestoPhoenix.DPoP.AdapterTest do
     assert opts[:http_uri] == nil
     assert is_function(opts[:replay_check], 2)
     refute Keyword.has_key?(opts, :nonce_check)
+    refute Keyword.has_key?(opts, :post_quantum)
+  end
+
+  test "enables post-quantum DPoP proof verification only when :post_quantum_signatures is true" do
+    input = %{http_method: "POST", http_uri: "https://issuer.example/oauth/token"}
+
+    classical_opts = Adapter.verification_opts(config([]), input)
+    refute Keyword.has_key?(classical_opts, :post_quantum)
+
+    pq_opts = Adapter.verification_opts(config(post_quantum_signatures: true), input)
+    assert pq_opts[:post_quantum] == true
   end
 
   test "resolves protected-resource htu, replay, nonce, issuance, and certificate options" do

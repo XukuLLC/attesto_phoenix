@@ -169,7 +169,7 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
       # The token request omits a required proof entirely; return a standard
       # OAuth token-endpoint error so FAPI clients can classify the grant
       # attempt without relying on DPoP-specific error vocabulary.
-      {:error, error(@error_invalid_request, "DPoP proof required")}
+      {:error, error(@error_invalid_request, "DPoP proof required", reason: :dpop_proof_required)}
     end
   end
 
@@ -181,7 +181,7 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
     if config.mtls_enabled and mtls_cert_present?(input) do
       bind_mtls(input)
     else
-      {:error, error(@error_invalid_client, "client certificate required")}
+      {:error, error(@error_invalid_client, "client certificate required", reason: :mtls_certificate_required)}
     end
   end
 
@@ -233,7 +233,7 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
         # Store keys on the opaque `replay_key`; telemetry emits the raw `jti`
         # for correlation with the client's proof.
         Attesto.Telemetry.dpop_replay_detected(jti)
-        {:error, error(@error_invalid_dpop_proof, "invalid DPoP proof: :replay")}
+        {:error, error(@error_invalid_dpop_proof, "invalid DPoP proof: :replay", reason: :dpop_proof_replay)}
     end
   end
 
@@ -359,7 +359,8 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
         {:error, dpop_nonce_required(config)}
 
       {:error, reason} ->
-        {:error, error(@error_invalid_dpop_proof, "invalid DPoP proof: #{inspect(reason)}")}
+        {:error,
+         error(@error_invalid_dpop_proof, "invalid DPoP proof: #{inspect(reason)}", reason: :dpop_proof_invalid)}
     end
   end
 
@@ -380,11 +381,11 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
             # certificate's DER). This is a malformed request parameter, not a
             # client-authentication failure (the client may have authenticated by
             # secret), so it surfaces as `invalid_request`.
-            {:error, error(@error_invalid_request, "invalid client certificate")}
+            {:error, error(@error_invalid_request, "invalid client certificate", reason: :mtls_certificate_invalid)}
         end
 
       _ ->
-        {:error, error(@error_invalid_client, "client certificate required")}
+        {:error, error(@error_invalid_client, "client certificate required", reason: :mtls_certificate_required)}
     end
   end
 
@@ -396,6 +397,7 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
 
     error(@error_use_dpop_nonce, "DPoP proof requires a server-issued nonce",
       status: 400,
+      reason: :dpop_nonce_required,
       headers: [{@dpop_nonce_header, nonce}]
     )
   end
@@ -414,13 +416,10 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
   # `code` is a compile-time RFC 6749 §5.2 / RFC 9449 §5 error-code atom, passed
   # straight to `OAuthError.new/3` (which requires an atom). No string-to-atom
   # round-trip that could raise before the atom exists.
-  defp error(code, description) do
-    OAuthError.new(code, description, status: 400)
-  end
-
   defp error(code, description, opts) do
     OAuthError.new(code, description,
       status: Keyword.get(opts, :status, 400),
+      reason: Keyword.get(opts, :reason),
       headers: Keyword.get(opts, :headers, [])
     )
   end

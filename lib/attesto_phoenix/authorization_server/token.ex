@@ -209,7 +209,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   defp require_pairwise_allowed_grant(%Request{config: config, client: client, grant_type: grant_type}) do
     if grant_type not in SubjectIdentifier.pairwise_allowed_grant_types() and
          SubjectIdentifier.subject_type(config, host_client(client)) == "pairwise" do
-      {:error, error(@error_unauthorized_client, "pairwise clients are not authorized for this grant type")}
+      {:error,
+       error(@error_unauthorized_client, "pairwise clients are not authorized for this grant type",
+         reason: :pairwise_grant_not_allowed
+       )}
     else
       :ok
     end
@@ -218,7 +221,9 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   defp require_attestation_instance_key(%Request{client_auth_method: :attest_jwt_client_auth, attestation_jkt: jkt}) do
     if Attesto.Thumbprint.valid?(jkt),
       do: :ok,
-      else: {:error, error(@error_invalid_client, "verified Client Instance Key is required")}
+      else:
+        {:error,
+         error(@error_invalid_client, "verified Client Instance Key is required", reason: :client_attestation_invalid)}
   end
 
   defp require_attestation_instance_key(%Request{}), do: :ok
@@ -233,10 +238,15 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
       %Request{client_auth_method: :none, config: config} ->
         if Keyword.get(Config.jwt_bearer(config), :public_clients) == :allow,
           do: :ok,
-          else: {:error, error(@error_invalid_client, "client authentication is required")}
+          else:
+            {:error,
+             error(@error_invalid_client, "client authentication is required", reason: :confidential_client_required)}
 
       %Request{client: %CIMDClient{}, client_auth_method: method} when method != :private_key_jwt ->
-        {:error, error(@error_invalid_client, "private_key_jwt client authentication is required")}
+        {:error,
+         error(@error_invalid_client, "private_key_jwt client authentication is required",
+           reason: :confidential_client_required
+         )}
 
       %Request{} ->
         :ok
@@ -248,12 +258,16 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # per-client `:client_grant_types` policy is configured.
   defp require_grant_client_authentication(%Request{grant_type: grant_type, client: %CIMDClient{}})
        when grant_type in @confidential_only_grants do
-    {:error, error(@error_invalid_client, "#{grant_type} requires a registered confidential client")}
+    {:error,
+     error(@error_invalid_client, "#{grant_type} requires a registered confidential client",
+       reason: :confidential_client_required
+     )}
   end
 
   defp require_grant_client_authentication(%Request{grant_type: grant_type, client_auth_method: :none})
        when grant_type in @confidential_only_grants do
-    {:error, error(@error_invalid_client, "#{grant_type} requires a confidential client")}
+    {:error,
+     error(@error_invalid_client, "#{grant_type} requires a confidential client", reason: :confidential_client_required)}
   end
 
   defp require_grant_client_authentication(%Request{}), do: :ok
@@ -268,7 +282,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
     if grant_type in Config.grant_types_supported(config) do
       :ok
     else
-      {:error, error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}")}
+      {:error,
+       error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}", reason: :unsupported_grant_type)}
     end
   end
 
@@ -287,7 +302,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         if grant_type in grant_types do
           :ok
         else
-          {:error, error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}")}
+          {:error,
+           error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}",
+             reason: :client_grant_type_not_allowed
+           )}
         end
 
       nil ->
@@ -567,7 +585,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   # RFC 6749 §5.2.
   defp dispatch(%Request{grant_type: grant_type}) do
-    {:error, error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}")}
+    {:error,
+     error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}", reason: :unsupported_grant_type)}
   end
 
   defp dispatch_access_token_exchange(%Request{config: config, client: client, params: params} = request) do
@@ -587,8 +606,14 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
       issued = token_issued_event(request, Map.get(claims, "sub"), scope, "token_exchange", token_type, binding)
       {:ok, response, [issued]}
     else
-      {:error, %OAuthError{} = err} -> {:error, err}
-      {:error, _reason} -> {:error, error(@error_invalid_grant, "subject token is invalid")}
+      {:error, %OAuthError{} = err} ->
+        {:error, err}
+
+      {:error, :revoked} ->
+        {:error, error(@error_invalid_grant, "subject token is invalid", reason: :subject_token_revoked)}
+
+      {:error, _reason} ->
+        {:error, error(@error_invalid_grant, "subject token is invalid", reason: :subject_token_invalid)}
     end
   end
 
@@ -620,8 +645,14 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
       issued = token_issued_event(request, sub, scope, "token_exchange", "N_A", binding)
       {:ok, response, [issued]}
     else
-      {:error, %OAuthError{} = err} -> {:error, err}
-      {:error, _reason} -> {:error, error(@error_invalid_grant, "subject token is invalid")}
+      {:error, %OAuthError{} = err} ->
+        {:error, err}
+
+      {:error, :revoked} ->
+        {:error, error(@error_invalid_grant, "subject token is invalid", reason: :subject_token_revoked)}
+
+      {:error, _reason} ->
+        {:error, error(@error_invalid_grant, "subject token is invalid", reason: :subject_token_invalid)}
     end
   end
 
@@ -642,7 +673,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         # host state. Fail closed rather than hand it to the callback.
         Logger.error("authorization code carried a malformed private context; no token was issued")
 
-        {:error, grant_error(:invalid_grant)}
+        {:error, authorization_code_error(:invalid_code_context)}
 
       {private_context, remaining} ->
         if Config.authorization_code_completion_fun(config) do
@@ -658,7 +689,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
             "authorization code carries private context but no :authorization_code_completion callback is configured; no token was issued"
           )
 
-          {:error, error(@error_invalid_request, "unable to issue token")}
+          {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
         end
     end
   end
@@ -767,7 +798,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
       state_key: {__MODULE__, :authorization_code_continuation},
       succeeded?: &match?({:ok, _response, _events}, &1),
       well_formed?: &token_result?/1,
-      refusal: {:error, error(@error_invalid_request, "unable to issue token")}
+      refusal: {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
     }
   end
 
@@ -804,7 +835,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
       case AuthorizationCode.finalize(grant_store(config, :code_store), code, grant) do
         :ok -> {:ok, response, events}
-        {:error, :invalid_grant} -> {:error, grant_error(:invalid_grant)}
+        {:error, :invalid_grant} -> {:error, authorization_code_error(:invalid_finalize)}
       end
     end
   end
@@ -820,10 +851,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         {:ok, result}
 
       {:error, :missing_assertion} ->
-        {:error, error(@error_invalid_request, "assertion is required")}
+        {:error, error(@error_invalid_request, "assertion is required", reason: :missing_parameter)}
 
       {:error, _reason} ->
-        {:error, error(@error_invalid_grant, "the identity assertion is invalid")}
+        {:error, error(@error_invalid_grant, "the identity assertion is invalid", reason: :identity_assertion_invalid)}
     end
   end
 
@@ -833,14 +864,14 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   defp resolve_jwt_bearer_subject(config, %{claims: claims, issuer_context: context}) do
     case JwtBearer.resolve_subject(config, claims, context) do
       {:ok, subject} -> {:ok, subject}
-      {:error, :subject_denied} -> {:error, OAuthError.new(@error_access_denied)}
+      {:error, :subject_denied} -> {:error, OAuthError.new(@error_access_denied, nil, reason: :subject_denied)}
     end
   end
 
   defp build_jwt_bearer_principal(config, client, subject, scope) do
     case build_principal(config, client, subject, scope) do
       {:ok, principal} -> {:ok, principal}
-      {:error, :access_denied} -> {:error, OAuthError.new(@error_access_denied)}
+      {:error, :access_denied} -> {:error, OAuthError.new(@error_access_denied, nil, reason: :subject_denied)}
       {:error, reason} -> mint_failure("token mint failed", reason)
     end
   end
@@ -873,8 +904,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   defp require_scope_within_ceiling(requested, ceiling) when is_list(ceiling) do
     case requested -- ceiling do
-      [] -> :ok
-      _exceeded -> {:error, error(@error_invalid_scope, "requested scope exceeds the assertion")}
+      [] ->
+        :ok
+
+      _exceeded ->
+        {:error, error(@error_invalid_scope, "requested scope exceeds the assertion", reason: :scope_exceeds_grant)}
     end
   end
 
@@ -884,8 +918,12 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # enforced separately even in that case.
   defp require_granted_scope_within_request(granted, requested) do
     case ScopeAuthorization.within_request?(granted, requested) do
-      true -> :ok
-      false -> {:error, error(@error_invalid_scope, "scope policy exceeded the requested scope")}
+      true ->
+        :ok
+
+      false ->
+        {:error,
+         error(@error_invalid_scope, "scope policy exceeded the requested scope", reason: :scope_exceeds_request)}
     end
   end
 
@@ -894,8 +932,12 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # scope the resource owner (or credential offer) did not authorize.
   defp require_granted_scope_within_ceiling(granted, ceiling) when is_list(ceiling) do
     case granted -- ceiling do
-      [] -> :ok
-      _added -> {:error, error(@error_invalid_scope, "scope policy exceeded the authorized scope")}
+      [] ->
+        :ok
+
+      _added ->
+        {:error,
+         error(@error_invalid_scope, "scope policy exceeded the authorized scope", reason: :scope_exceeds_grant)}
     end
   end
 
@@ -905,7 +947,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   defp require_jwt_bearer_cnf(%{"cnf" => %{"jkt" => expected}}, binding) do
     if SenderConstraint.binding_jkt(binding) == expected,
       do: :ok,
-      else: {:error, error(@error_invalid_grant, "the identity assertion sender binding is invalid")}
+      else:
+        {:error,
+         error(@error_invalid_grant, "the identity assertion sender binding is invalid",
+           reason: :identity_assertion_binding_invalid
+         )}
   end
 
   defp require_jwt_bearer_cnf(_claims, _binding), do: :ok
@@ -914,8 +960,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # (ID-JAG draft -06 §4.4.4).
   defp commit_jwt_bearer_replay(config, replay_claim) do
     case JwtBearer.commit_replay_claim(config, replay_claim) do
-      :ok -> :ok
-      {:error, :replay} -> {:error, error(@error_invalid_grant, "the identity assertion is invalid")}
+      :ok ->
+        :ok
+
+      {:error, :replay} ->
+        {:error, error(@error_invalid_grant, "the identity assertion is invalid", reason: :identity_assertion_replay)}
     end
   end
 
@@ -937,15 +986,23 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   defp validate_assertion_resources(resource) do
     case ResourceIndicator.validate(resource) do
-      {:ok, [_ | _] = resources} -> {:ok, resources}
-      _ -> {:error, error(@error_invalid_grant, "the identity assertion resource is invalid")}
+      {:ok, [_ | _] = resources} ->
+        {:ok, resources}
+
+      _ ->
+        {:error,
+         error(@error_invalid_grant, "the identity assertion resource is invalid", reason: :identity_assertion_invalid)}
     end
   end
 
   defp require_resource_within_assertion(requested, signed) do
     if Enum.all?(requested, &(&1 in signed)),
       do: :ok,
-      else: {:error, error(@error_invalid_target, "the requested resource exceeds the identity assertion")}
+      else:
+        {:error,
+         error(@error_invalid_target, "the requested resource exceeds the identity assertion",
+           reason: :resource_exceeds_grant
+         )}
   end
 
   # RFC 8707 §2: the request-time `resource` indicator(s) scope the issued access
@@ -973,7 +1030,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         {:ok, resources}
 
       {:error, :invalid_target} ->
-        {:error, error(@error_invalid_target, "resource is not a valid absolute-URI indicator (RFC 8707 §2.1)")}
+        {:error,
+         error(@error_invalid_target, "resource is not a valid absolute-URI indicator (RFC 8707 §2.1)",
+           reason: :resource_invalid
+         )}
     end
   end
 
@@ -987,7 +1047,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         {:ok, resources}
 
       {:error, :invalid_target} ->
-        {:error, error(@error_invalid_target, "the requested resource is not served by this authorization server")}
+        {:error,
+         error(@error_invalid_target, "the requested resource is not served by this authorization server",
+           reason: :resource_not_allowed
+         )}
     end
   end
 
@@ -1003,10 +1066,17 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
       {:ok, requested} ->
         if Enum.all?(requested, &(&1 in grant.resource)),
           do: {:ok, requested},
-          else: {:error, error(@error_invalid_target, "the requested resource is not within the grant")}
+          else:
+            {:error,
+             error(@error_invalid_target, "the requested resource is not within the grant",
+               reason: :resource_exceeds_grant
+             )}
 
       {:error, :invalid_target} ->
-        {:error, error(@error_invalid_target, "resource is not a valid absolute-URI indicator (RFC 8707 §2.1)")}
+        {:error,
+         error(@error_invalid_target, "resource is not a valid absolute-URI indicator (RFC 8707 §2.1)",
+           reason: :resource_invalid
+         )}
     end
   end
 
@@ -1154,10 +1224,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
       {:error, {:reuse, meta}} ->
         revoke_reused_access_tokens(config, meta, code)
         revoke_reused_family(config, meta)
-        {:error, grant_error(:invalid_grant)}
+        {:error, authorization_code_error(:reuse_detected)}
 
       {:error, reason} ->
-        {:error, grant_error(reason)}
+        {:error, authorization_code_error(reason)}
     end
   end
 
@@ -1224,18 +1294,32 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         end
 
       _ ->
-        {:error, error(@error_unsupported_grant_type, "pre-authorized_code grant is not configured")}
+        {:error,
+         error(@error_unsupported_grant_type, "pre-authorized_code grant is not configured",
+           reason: :unsupported_grant_type
+         )}
     end
   end
 
   defp pre_authorized_code_error(reason) do
     case Callback.map_value(%{reason: reason}, :reason) do
-      :invalid_grant -> error(@error_invalid_grant, "the pre-authorized code is invalid")
-      :expired -> error(@error_invalid_grant, "the pre-authorized code has expired")
-      :tx_code_required -> error(@error_invalid_grant, "transaction code required")
-      :tx_code_mismatch -> error(@error_invalid_grant, "transaction code mismatch")
-      :tx_code_unexpected -> error(@error_invalid_grant, "transaction code was not expected")
-      _ -> error(@error_invalid_grant, "the pre-authorized code is invalid")
+      :invalid_grant ->
+        error(@error_invalid_grant, "the pre-authorized code is invalid", reason: :pre_authorized_code_invalid)
+
+      :expired ->
+        error(@error_invalid_grant, "the pre-authorized code has expired", reason: :pre_authorized_code_expired)
+
+      :tx_code_required ->
+        error(@error_invalid_grant, "transaction code required", reason: :pre_authorized_code_tx_code_invalid)
+
+      :tx_code_mismatch ->
+        error(@error_invalid_grant, "transaction code mismatch", reason: :pre_authorized_code_tx_code_invalid)
+
+      :tx_code_unexpected ->
+        error(@error_invalid_grant, "transaction code was not expected", reason: :pre_authorized_code_tx_code_invalid)
+
+      _ ->
+        error(@error_invalid_grant, "the pre-authorized code is invalid", reason: :pre_authorized_code_invalid)
     end
   end
 
@@ -1244,12 +1328,19 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # a terminal failure (expired_token / access_denied) — collapsing them to
   # invalid_grant would break the polling loop.
   defp device_grant_error(:authorization_pending),
-    do: error(@error_authorization_pending, "the authorization request is still pending")
+    do: error(@error_authorization_pending, "the authorization request is still pending", reason: :device_code_pending)
 
-  defp device_grant_error(:slow_down), do: error(@error_slow_down, "polling too frequently; slow down")
-  defp device_grant_error(:expired_token), do: error(@error_expired_token, "the device code has expired")
-  defp device_grant_error(:access_denied), do: error(@error_access_denied, "the user denied the request")
-  defp device_grant_error(_reason), do: error(@error_invalid_grant, "the device code is invalid")
+  defp device_grant_error(:slow_down),
+    do: error(@error_slow_down, "polling too frequently; slow down", reason: :device_code_slow_down)
+
+  defp device_grant_error(:expired_token),
+    do: error(@error_expired_token, "the device code has expired", reason: :device_code_expired)
+
+  defp device_grant_error(:access_denied),
+    do: error(@error_access_denied, "the user denied the request", reason: :device_code_denied)
+
+  defp device_grant_error(_reason),
+    do: error(@error_invalid_grant, "the device code is invalid", reason: :device_code_invalid)
 
   # CIBA Core §10.1/§11: redeem the authenticated client's `auth_req_id`,
   # carrying the DPoP holder-of-key the token request demonstrated (matched
@@ -1275,16 +1366,25 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # redeemed at the token endpoint is `unauthorized_client` (§11); everything
   # else (unknown / wrong-client / wrong-DPoP / consumed) is `invalid_grant`.
   defp ciba_grant_error(:authorization_pending),
-    do: error(@error_authorization_pending, "the authentication request is still pending")
+    do: error(@error_authorization_pending, "the authentication request is still pending", reason: :ciba_pending)
 
-  defp ciba_grant_error(:slow_down), do: error(@error_slow_down, "polling too frequently; slow down")
-  defp ciba_grant_error(:expired_token), do: error(@error_expired_token, "the authentication request has expired")
-  defp ciba_grant_error(:access_denied), do: error(@error_access_denied, "the user denied the request")
+  defp ciba_grant_error(:slow_down),
+    do: error(@error_slow_down, "polling too frequently; slow down", reason: :ciba_slow_down)
+
+  defp ciba_grant_error(:expired_token),
+    do: error(@error_expired_token, "the authentication request has expired", reason: :ciba_expired)
+
+  defp ciba_grant_error(:access_denied),
+    do: error(@error_access_denied, "the user denied the request", reason: :ciba_denied)
 
   defp ciba_grant_error(:unauthorized_client),
-    do: error(:unauthorized_client, "a push-mode request must not be redeemed at the token endpoint")
+    do:
+      error(:unauthorized_client, "a push-mode request must not be redeemed at the token endpoint",
+        reason: :ciba_unauthorized_client
+      )
 
-  defp ciba_grant_error(_reason), do: error(@error_invalid_grant, "the authentication request is invalid")
+  defp ciba_grant_error(_reason),
+    do: error(@error_invalid_grant, "the authentication request is invalid", reason: :ciba_invalid)
 
   # RFC 9470: fold the CIBA Grant's struct-level acr/auth_time into its `claims`
   # so the shared refresh-issuance path (`issue_initial_refresh_token`, which
@@ -1339,12 +1439,12 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
           {:error, reason} ->
             Logger.error("ciba id token mint failed", reason: LogMetadata.term(reason))
-            {:error, error(@error_invalid_request, "unable to issue token")}
+            {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
         end
 
       _ ->
         Logger.error("ciba id token mint failed: missing client_id")
-        {:error, error(@error_invalid_request, "unable to issue token")}
+        {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
     end
   end
 
@@ -1419,7 +1519,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         {:ok, resources}
 
       {:error, :invalid_target} ->
-        {:error, error(@error_invalid_target, "resource is not a valid absolute-URI indicator (RFC 8707 §2.1)")}
+        {:error,
+         error(@error_invalid_target, "resource is not a valid absolute-URI indicator (RFC 8707 §2.1)",
+           reason: :resource_invalid
+         )}
     end
   end
 
@@ -1581,7 +1684,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         {:error, %OAuthError{}, events} when is_list(events) -> true
         result -> token_result?(result)
       end,
-      refusal: {:error, error(@error_invalid_request, "unable to issue token")}
+      refusal: {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
     }
   end
 
@@ -1726,14 +1829,14 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         {:ok, response, events ++ [issued]}
 
       {:error, :invalid_grant} ->
-        {:error, grant_error(:invalid_grant)}
+        {:error, authorization_code_error(:invalid_finalize)}
 
       {:error, reason} ->
         # Issuance is a server/config fault, not a client error; do not leak
         # detail, and do not hand back an access token whose advertised
         # offline access we then failed to provide.
         Logger.error("refresh token issuance failed", reason: LogMetadata.term(reason))
-        {:error, error(@error_invalid_request, "unable to issue token")}
+        {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
     end
   end
 
@@ -1800,11 +1903,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         # detail, and do not hand back an access token whose advertised
         # offline access we then failed to provide.
         Logger.error("refresh token issuance failed", reason: LogMetadata.term(reason))
-        {:error, error(@error_invalid_request, "unable to issue token")}
+        {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
 
       {:ok, _invalid_result} ->
         Logger.error("refresh token issuance returned an invalid result")
-        {:error, error(@error_invalid_request, "unable to issue token")}
+        {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
     end
   end
 
@@ -1865,12 +1968,12 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
             # leak detail, and do not hand back an access token whose OpenID
             # Connect contract (an ID Token) we then failed to satisfy.
             Logger.error("id token mint failed", reason: LogMetadata.term(reason))
-            {:error, error(@error_invalid_request, "unable to issue token")}
+            {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
         end
 
       _ ->
         Logger.error("id token mint failed: missing client_id")
-        {:error, error(@error_invalid_request, "unable to issue token")}
+        {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
     end
   end
 
@@ -2025,9 +2128,15 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   defp require_subject_token_type(params) do
     case params["subject_token_type"] do
-      @subject_token_type_access_token -> :ok
-      nil -> {:error, error(@error_invalid_request, "subject_token_type is required")}
-      _ -> {:error, error(@error_invalid_request, "subject_token_type is unsupported")}
+      @subject_token_type_access_token ->
+        :ok
+
+      nil ->
+        {:error, error(@error_invalid_request, "subject_token_type is required", reason: :missing_parameter)}
+
+      _ ->
+        {:error,
+         error(@error_invalid_request, "subject_token_type is unsupported", reason: :subject_token_type_unsupported)}
     end
   end
 
@@ -2067,8 +2176,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # (`invalid_scope`), so an exchange can only carry forward or narrow scope.
   defp require_scope_within_subject_token(requested, claims) do
     case requested -- subject_token_scope(claims) do
-      [] -> :ok
-      _exceeded -> {:error, error(@error_invalid_scope, "requested scope exceeds the subject token")}
+      [] ->
+        :ok
+
+      _exceeded ->
+        {:error, error(@error_invalid_scope, "requested scope exceeds the subject token", reason: :scope_exceeds_grant)}
     end
   end
 
@@ -2093,7 +2205,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
     if Enum.all?(requested, &(&1 in subject_aud)),
       do: :ok,
-      else: {:error, error(@error_invalid_target, "requested resource exceeds the subject token's audience")}
+      else:
+        {:error,
+         error(@error_invalid_target, "requested resource exceeds the subject token's audience",
+           reason: :resource_exceeds_grant
+         )}
   end
 
   defp subject_token_scope(claims) do
@@ -2118,10 +2234,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         {:ok, scope}
 
       {:error, :invalid_scope} ->
-        {:error, error(@error_invalid_scope, "scope not permitted")}
+        {:error, error(@error_invalid_scope, "scope not permitted", reason: :scope_not_allowed)}
 
       {:error, :invalid_target} ->
-        {:error, error(@error_invalid_target, "scope not permitted for the requested resource")}
+        {:error,
+         error(@error_invalid_target, "scope not permitted for the requested resource", reason: :resource_not_allowed)}
     end
   end
 
@@ -2147,7 +2264,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
         # A mint failure here is a server/config fault, not a client error;
         # surface it as RFC 6749 §5.2 invalid_request rather than leak detail.
         Logger.error("token mint failed", reason: LogMetadata.term(reason))
-        {:error, error(@error_invalid_request, "unable to issue token")}
+        {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
     end
   end
 
@@ -2209,7 +2326,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
           {:error, :invalid_grant} ->
             revoke_denied_refresh_family!(config, rotated.family_id)
-            {:error, grant_error(:invalid_grant)}
+            {:error, grant_error(:invalid_grant, :refresh_token_principal_denied)}
 
           _unexpected ->
             raise RuntimeError,
@@ -2336,7 +2453,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
          requested_type in Keyword.get(opts, :requested_token_types, []) do
       :ok
     else
-      {:error, error(@error_invalid_request, "requested_token_type is unsupported")}
+      {:error,
+       error(@error_invalid_request, "requested_token_type is unsupported", reason: :requested_token_type_unsupported)}
     end
   end
 
@@ -2358,7 +2476,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
     do: {:ok, audience}
 
   defp validate_chaining_audience_param(%{"audience" => _}),
-    do: {:error, error(@error_invalid_target, "audience must be a non-empty string")}
+    do: {:error, error(@error_invalid_target, "audience must be a non-empty string", reason: :resource_invalid)}
 
   defp validate_chaining_audience_param(_params), do: {:ok, nil}
 
@@ -2370,7 +2488,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   defp pick_chaining_target(nil, [single]), do: {:ok, single, nil}
 
   defp pick_chaining_target(nil, _resources) do
-    {:error, error(@error_invalid_target, "target audience or resource is required")}
+    {:error, error(@error_invalid_target, "target audience or resource is required", reason: :resource_invalid)}
   end
 
   defp authorize_chaining_target(chaining_opts, client, target_as, resources, claims) do
@@ -2386,9 +2504,15 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   defp invoke_chaining_target_callback(fun, client, target_as, resources, claims) do
     case Callback.invoke(fun, [host_client(client), target_as, resources, claims]) do
-      :ok -> {:ok, target_as}
-      {:ok, approved} when is_binary(approved) and approved != "" -> {:ok, approved}
-      _ -> {:error, error(@error_invalid_target, "target authorization server is not permitted")}
+      :ok ->
+        {:ok, target_as}
+
+      {:ok, approved} when is_binary(approved) and approved != "" ->
+        {:ok, approved}
+
+      _ ->
+        {:error,
+         error(@error_invalid_target, "target authorization server is not permitted", reason: :resource_not_allowed)}
     end
   end
 
@@ -2397,7 +2521,9 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   defp check_allowed_chaining_audience(allowed, target_as) do
     if target_as in allowed,
       do: :ok,
-      else: {:error, error(@error_invalid_target, "target authorization server is not permitted")}
+      else:
+        {:error,
+         error(@error_invalid_target, "target authorization server is not permitted", reason: :resource_not_allowed)}
   end
 
   defp identity_chaining_target_request?(config, params) do
@@ -2523,14 +2649,17 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   end
 
   defp mint_failure(_label, :unsupported_pairwise_grant) do
-    {:error, error(@error_unauthorized_client, "pairwise clients are not authorized for this grant type")}
+    {:error,
+     error(@error_unauthorized_client, "pairwise clients are not authorized for this grant type",
+       reason: :pairwise_grant_not_allowed
+     )}
   end
 
   defp mint_failure(label, reason) do
     # A mint failure here is a server/config fault, not a client error;
     # surface it as RFC 6749 §5.2 invalid_request rather than leak detail.
     Logger.error("token operation failed", operation: label, reason: LogMetadata.term(reason))
-    {:error, error(@error_invalid_request, "unable to issue token")}
+    {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
   end
 
   defp pairwise_mint_opts(%Request{config: config, client: client, grant_type: grant_type}) do
@@ -2801,7 +2930,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   end
 
   defp invalid_credential_authorization_details do
-    {:error, error(:invalid_authorization_details, "credential authorization details exceed the grant or are invalid")}
+    {:error,
+     error(:invalid_authorization_details, "credential authorization details exceed the grant or are invalid",
+       reason: :authorization_details_invalid
+     )}
   end
 
   # The single eligibility rule for the public grant-ID claim: the ORIGINAL
@@ -3047,7 +3179,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   defp require_param(params, key) do
     case params[key] do
       value when is_binary(value) and value != "" -> {:ok, value}
-      _ -> {:error, error(@error_invalid_request, "missing #{key}")}
+      _ -> {:error, error(@error_invalid_request, "missing #{key}", reason: :missing_parameter)}
     end
   end
 
@@ -3117,20 +3249,45 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # attributes); it is passed straight to `OAuthError.new/3`, which requires an
   # atom. No string-to-atom resolution, so this can never raise on an unknown
   # code the way `String.to_existing_atom/1` would.
-  defp error(code, description), do: OAuthError.new(code, description, status: 400)
+  defp error(code, description, opts) do
+    OAuthError.new(code, description, status: 400, reason: Keyword.get(opts, :reason))
+  end
 
   # RFC 6749 §5.2: redemption failures map to invalid_grant with one generic
   # description; the specific internal reason is not exposed to the client.
   # Authorization-code reuse detection is also invalid_grant on the wire (the
   # family is already revoked in the store), so a captured-code replay learns
   # nothing. Refresh-token rotation failures use `refresh_grant_error/1` below.
-  defp grant_error(:invalid_scope), do: error(@error_invalid_scope, "requested scope exceeds the grant")
+  defp grant_error(:invalid_scope, reason),
+    do: error(@error_invalid_scope, "requested scope exceeds the grant", reason: reason)
 
   # RFC 8707 §2: a refresh `resource` that is not a subset of the resources the
   # original grant was bound to cannot be honored (narrowing only, never widen).
-  defp grant_error(:invalid_target), do: error(@error_invalid_target, "the requested resource is not within the grant")
+  defp grant_error(:invalid_target, reason),
+    do: error(@error_invalid_target, "the requested resource is not within the grant", reason: reason)
 
-  defp grant_error(_reason), do: error(@error_invalid_grant, "authorization grant is invalid or expired")
+  defp grant_error(_reason, telemetry_reason),
+    do: error(@error_invalid_grant, "authorization grant is invalid or expired", reason: telemetry_reason)
+
+  defp authorization_code_error(:expired), do: grant_error(:expired, :authorization_code_expired)
+  defp authorization_code_error(:invalid_grant), do: grant_error(:invalid_grant, :authorization_code_unknown)
+  defp authorization_code_error(:reuse_detected), do: grant_error(:reuse_detected, :authorization_code_reuse_detected)
+
+  defp authorization_code_error(reason) when reason in [:client_required, :client_mismatch],
+    do: grant_error(reason, :authorization_code_client_mismatch)
+
+  defp authorization_code_error(:redirect_uri_mismatch),
+    do: grant_error(:redirect_uri_mismatch, :authorization_code_redirect_uri_mismatch)
+
+  defp authorization_code_error(:pkce_failed), do: grant_error(:pkce_failed, :authorization_code_pkce_failed)
+
+  defp authorization_code_error(:dpop_proof_required),
+    do: grant_error(:dpop_proof_required, :authorization_code_dpop_required)
+
+  defp authorization_code_error(:dpop_binding_mismatch),
+    do: grant_error(:dpop_binding_mismatch, :authorization_code_dpop_mismatch)
+
+  defp authorization_code_error(reason), do: grant_error(reason, :authorization_code_invalid)
 
   # RFC 6749 §5.2 keeps every refresh-token failure on `invalid_grant`; the
   # description tells the client holding the token what happened to it, so the
@@ -3142,42 +3299,84 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # issuer binding failures share that text too, because a different answer
   # would tell a presenter the token was issued to someone else. No description
   # carries a token value, identifier, timestamp, or store detail.
-  defp refresh_grant_error(:expired), do: error(@error_invalid_grant, "the refresh token has expired")
+  defp refresh_grant_error(:expired),
+    do: error(@error_invalid_grant, "the refresh token has expired", reason: :refresh_token_expired)
 
   defp refresh_grant_error(:reuse_detected),
     do:
       error(
         @error_invalid_grant,
-        "the refresh token was already used; every token from this authorization has been revoked"
+        "the refresh token was already used; every token from this authorization has been revoked",
+        reason: :refresh_token_reuse_detected
       )
 
   defp refresh_grant_error(:grant_revoked),
-    do: error(@error_invalid_grant, "the authorization behind the refresh token has been revoked")
+    do:
+      error(@error_invalid_grant, "the authorization behind the refresh token has been revoked",
+        reason: :refresh_token_revoked
+      )
 
   defp refresh_grant_error(:dpop_proof_required),
-    do: error(@error_invalid_grant, "a DPoP proof is required for this refresh token")
+    do:
+      error(@error_invalid_grant, "a DPoP proof is required for this refresh token",
+        reason: :refresh_token_dpop_required
+      )
 
   defp refresh_grant_error(:dpop_proof_unexpected),
-    do: error(@error_invalid_grant, "this refresh token is not bound to a DPoP key")
+    do:
+      error(@error_invalid_grant, "this refresh token is not bound to a DPoP key",
+        reason: :refresh_token_dpop_unexpected
+      )
 
   defp refresh_grant_error(:dpop_binding_mismatch),
-    do: error(@error_invalid_grant, "the DPoP proof key does not match the key this refresh token is bound to")
+    do:
+      error(@error_invalid_grant, "the DPoP proof key does not match the key this refresh token is bound to",
+        reason: :refresh_token_dpop_mismatch
+      )
 
   defp refresh_grant_error(:attestation_proof_required),
-    do: error(@error_invalid_grant, "a client attestation proof is required for this refresh token")
+    do:
+      error(@error_invalid_grant, "a client attestation proof is required for this refresh token",
+        reason: :refresh_token_attestation_required
+      )
 
   defp refresh_grant_error(:attestation_proof_unexpected),
-    do: error(@error_invalid_grant, "this refresh token is not bound to a client instance key")
+    do:
+      error(@error_invalid_grant, "this refresh token is not bound to a client instance key",
+        reason: :refresh_token_attestation_unexpected
+      )
 
   defp refresh_grant_error(:attestation_binding_mismatch),
-    do: error(@error_invalid_grant, "the client attestation key does not match the key this refresh token is bound to")
+    do:
+      error(@error_invalid_grant, "the client attestation key does not match the key this refresh token is bound to",
+        reason: :refresh_token_attestation_mismatch
+      )
 
-  defp refresh_grant_error(reason) when reason in [:invalid_scope, :invalid_target], do: grant_error(reason)
+  defp refresh_grant_error(:invalid_scope), do: grant_error(:invalid_scope, :refresh_token_scope_exceeded)
+  defp refresh_grant_error(:invalid_target), do: grant_error(:invalid_target, :refresh_token_resource_not_allowed)
+
+  defp refresh_grant_error(reason) when reason in [:client_required, :client_mismatch],
+    do:
+      error(@error_invalid_grant, "the refresh token is invalid or its authorization was revoked",
+        reason: :refresh_token_client_mismatch
+      )
+
+  defp refresh_grant_error(:issuer_mismatch),
+    do:
+      error(@error_invalid_grant, "the refresh token is invalid or its authorization was revoked",
+        reason: :refresh_token_issuer_mismatch
+      )
 
   defp refresh_grant_error(_reason),
-    do: error(@error_invalid_grant, "the refresh token is invalid or its authorization was revoked")
+    do:
+      error(@error_invalid_grant, "the refresh token is invalid or its authorization was revoked",
+        reason: :refresh_token_unknown
+      )
 
   defp temporarily_unavailable_error do
-    OAuthError.new(:temporarily_unavailable, "temporarily unavailable", status: 503)
+    OAuthError.new(:temporarily_unavailable, "temporarily unavailable",
+      status: 503,
+      reason: :refresh_token_temporarily_unavailable
+    )
   end
 end

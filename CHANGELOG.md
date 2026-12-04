@@ -6,6 +6,36 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [5.1.0] - 2026-12-04
+
+Requires `attesto >= 2.35.0 and < 3.0.0`.
+
+### Added
+
+- `AttestoPhoenix.Config.access_token_keystore` can select a dedicated
+  access-token signer and verification inventory (validated at
+  `AttestoPhoenix.Config.new/1` and checked for key separation against
+  `:credential_encryption_keystore`) while the general keystore continues to
+  sign ID tokens, JARM, logout tokens, signed UserInfo, signed introspection,
+  and other client-facing artifacts.
+- `AttestoPhoenix.Config.post_quantum_signatures` explicitly enables ML-DSA
+  access-token and DPoP proof verification without changing the classical
+  default. The JWKS endpoint publishes the deduplicated public inventories of
+  both keystores, while OAuth and OIDC discovery continue to advertise only
+  classical signing algorithms even during Phase 1 JWKS overlap.
+- `guides/post_quantum.md` documents the Phoenix ML-DSA opt-in configuration,
+  classical defaults, and four-phase rollout.
+- `AttestoPhoenix.Telemetry` emits privacy-safe `:start`, `:stop`, and
+  `:exception` spans for the token, dynamic registration, and authorization
+  endpoints (`[:attesto_phoenix, :token | :registration | :authorization, ...]`)
+  carrying bounded fields (`outcome`, `grant_type`, `action`, `disposition`,
+  RFC `error`, bounded `reason`, sanitized `client_id`, `status`, and `kind`)
+  without tokens, secrets, codes, request bodies, arbitrary claims, raw
+  exception messages, or stack traces.
+- End-to-end coverage exercises ML-DSA access-token issuance, verification,
+  DPoP proofs, JWKS overlap, and classical discovery alongside focused endpoint
+  telemetry tests.
+
 ## [5.0.0] - 2026-12-01
 
 Requires `attesto >= 2.33.0 and < 3.0.0`.

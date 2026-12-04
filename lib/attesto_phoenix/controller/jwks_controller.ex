@@ -23,8 +23,12 @@ defmodule AttestoPhoenix.Controller.JWKSController do
   Built on `AttestoPhoenix.Config`. The set is derived entirely from
   configuration; this controller holds no policy of its own:
 
-    * `:keystore` - the `Attesto.Keystore` whose `verification_pems/0` are
-      published. The host owns where the keys come from.
+    * `:keystore` - the `Attesto.Keystore` whose combined PEM/JWK verification
+      inventory is published. The host owns where the keys come from.
+    * `:access_token_keystore` - optional dedicated `Attesto.Keystore` for
+      access tokens (for example `Attesto.Keystore.StaticAKP`). When set, its
+      public verification inventory is published alongside `:keystore` and
+      deduplicated by `kid`.
 
   The configured `AttestoPhoenix.Config` is read from
   `conn.private[:attesto_phoenix_config]`, placed there by the host's router

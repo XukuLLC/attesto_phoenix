@@ -143,6 +143,9 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationController do
       userinfo_endpoint: userinfo_endpoint(config, conn),
       # OIDC Core §8: `pairwise` is advertised once a client can be pairwise.
       subject_types_supported: SubjectIdentifier.subject_types_supported(config),
+      # Keep client-facing OIDC discovery on classical signing algorithms even
+      # while `:keystore` publishes an overlap ML-DSA public key for JWKS.
+      id_token_signing_alg_values_supported: Metadata.id_token_signing_alg_values(config),
       # OIDC Core §5.3.2: advertised once a client can register for a signed
       # UserInfo response (the core builder drops nil).
       userinfo_signing_alg_values_supported: Userinfo.signing_alg_values(config),

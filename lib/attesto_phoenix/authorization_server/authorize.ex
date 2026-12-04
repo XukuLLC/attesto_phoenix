@@ -338,7 +338,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Authorize do
   defp load_registered_client(config, client_id) do
     case Config.client_store_load(config, client_id) do
       {:ok, client} -> {:ok, client}
-      {:error, reason} when reason in [:not_found, :revoked] -> {:error, {:direct, :invalid_client_id}}
+      {:error, :not_found} -> {:error, {:direct, :client_unknown}}
+      {:error, :revoked} -> {:error, {:direct, :client_revoked}}
     end
   end
 
@@ -347,12 +348,12 @@ defmodule AttestoPhoenix.AuthorizationServer.Authorize do
       {:ok, metadata} ->
         if ClientIdMetadata.supported_by_server?(metadata, config),
           do: {:ok, %CIMDClient{metadata: metadata}},
-          else: {:error, {:direct, :invalid_client_id}}
+          else: {:error, {:direct, :client_unknown}}
 
       {:error, reason} ->
         if ClientIdMetadata.transient_error?(reason),
           do: {:error, {:direct, :client_metadata_unavailable}},
-          else: {:error, {:direct, :invalid_client_id}}
+          else: {:error, {:direct, :client_unknown}}
     end
   end
 
@@ -375,6 +376,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Authorize do
         %{
           error: "invalid_request",
           error_description: "nonce is invalid",
+          reason: :invalid_nonce,
           redirect_uri: request.redirect_uri,
           state: request.state,
           response_mode: request.response_mode,
@@ -392,6 +394,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Authorize do
         %{
           redirect_uri: request.redirect_uri,
           error: "invalid_request",
+          reason: :par_required,
+          client_id: request.client_id,
           state: request.state
         }}}
     else

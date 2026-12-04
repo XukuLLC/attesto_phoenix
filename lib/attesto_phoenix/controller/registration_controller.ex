@@ -103,7 +103,7 @@ defmodule AttestoPhoenix.Controller.RegistrationController do
   alias Attesto.Plug.Authenticate
   alias AttestoPhoenix.AuthorizationServer.Registration
   alias AttestoPhoenix.AuthorizationServer.Registration.Request
-  alias AttestoPhoenix.{Config, Event, OAuthError}
+  alias AttestoPhoenix.{Config, Event, OAuthError, Telemetry}
   alias AttestoPhoenix.RouteControls
 
   # RFC 7591 §3.1: the registration request body is a JSON object.
@@ -124,27 +124,35 @@ defmodule AttestoPhoenix.Controller.RegistrationController do
   """
   @spec create(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def create(conn, _params) do
-    config = Config.resolve!(conn)
-    conn = OAuthError.no_store(conn, config)
+    Telemetry.span(:registration, %{action: :create}, fn ->
+      config = Config.resolve!(conn)
+      conn = OAuthError.no_store(conn, config)
 
-    with :ok <-
-           require_https(
-             conn,
-             config,
-             {:error, error(:invalid_request, "the request must be made over TLS")}
-           ),
-         :ok <- Registration.check_enabled(config),
-         :ok <- check_content_type(conn),
-         {:ok, request} <- build_request(conn),
-         {:ok, response, events} <- Registration.register(config, request) do
-      emit_all(config, events)
+      with :ok <-
+             require_https(
+               conn,
+               config,
+               {:error, error(:invalid_request, "the request must be made over TLS", reason: :insecure_transport)}
+             ),
+           :ok <- Registration.check_enabled(config),
+           :ok <- check_content_type(conn),
+           {:ok, request} <- build_request(conn),
+           {:ok, response, events} <- Registration.register(config, request) do
+        emit_all(config, events)
+        client_id = Map.get(response, "client_id") || Map.get(response, :client_id)
 
-      conn
-      |> put_status(:created)
-      |> json(response)
-    else
-      {:error, %OAuthError{} = err} -> render_error(conn, err)
-    end
+        conn =
+          conn
+          |> put_status(:created)
+          |> json(response)
+
+        {conn, %{action: :create, outcome: :ok, client_id: client_id, status: conn.status || 201}}
+      else
+        {:error, %OAuthError{} = err} ->
+          conn = render_error(conn, err)
+          {conn, registration_error_meta(:create, nil, conn, err)}
+      end
+    end)
   end
 
   @doc """
@@ -157,16 +165,21 @@ defmodule AttestoPhoenix.Controller.RegistrationController do
   """
   @spec show(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def show(conn, %{"client_id" => client_id}) when is_binary(client_id) do
-    config = Config.resolve!(conn)
-    conn = OAuthError.no_store(conn, config)
+    Telemetry.span(:registration, %{action: :show, client_id: client_id}, fn ->
+      config = Config.resolve!(conn)
+      conn = OAuthError.no_store(conn, config)
 
-    with :ok <- require_management_https(conn, config),
-         :ok <- check_management_method(conn, config, client_id, "GET"),
-         {:ok, response} <- Registration.read(config, client_id, registration_bearer_token(conn)) do
-      json(conn, response)
-    else
-      {:error, %OAuthError{} = err} -> render_delete_error(conn, err)
-    end
+      with :ok <- require_management_https(conn, config),
+           :ok <- check_management_method(conn, config, client_id, "GET"),
+           {:ok, response} <- Registration.read(config, client_id, registration_bearer_token(conn)) do
+        conn = json(conn, response)
+        {conn, %{action: :show, outcome: :ok, client_id: client_id, status: conn.status || 200}}
+      else
+        {:error, %OAuthError{} = err} ->
+          conn = render_delete_error(conn, err)
+          {conn, registration_error_meta(:show, client_id, conn, err)}
+      end
+    end)
   end
 
   @doc """
@@ -181,23 +194,32 @@ defmodule AttestoPhoenix.Controller.RegistrationController do
   """
   @spec update(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def update(conn, %{"client_id" => client_id}) when is_binary(client_id) do
-    config = Config.resolve!(conn)
-    conn = OAuthError.no_store(conn, config)
+    Telemetry.span(:registration, %{action: :update, client_id: client_id}, fn ->
+      config = Config.resolve!(conn)
+      conn = OAuthError.no_store(conn, config)
 
-    with :ok <- require_management_https(conn, config),
-         :ok <- check_management_method(conn, config, client_id, "PUT"),
-         :ok <- check_content_type(conn),
-         {:ok, response, events} <-
-           Registration.update(config, client_id, registration_bearer_token(conn), Map.get(conn, :body_params)) do
-      emit_all(config, events)
-      json(conn, response)
-    else
-      {:error, %OAuthError{} = err} -> render_delete_error(conn, err)
-    end
+      with :ok <- require_management_https(conn, config),
+           :ok <- check_management_method(conn, config, client_id, "PUT"),
+           :ok <- check_content_type(conn),
+           {:ok, response, events} <-
+             Registration.update(config, client_id, registration_bearer_token(conn), Map.get(conn, :body_params)) do
+        emit_all(config, events)
+        conn = json(conn, response)
+        {conn, %{action: :update, outcome: :ok, client_id: client_id, status: conn.status || 200}}
+      else
+        {:error, %OAuthError{} = err} ->
+          conn = render_delete_error(conn, err)
+          {conn, registration_error_meta(:update, client_id, conn, err)}
+      end
+    end)
   end
 
   defp require_management_https(conn, config) do
-    require_https(conn, config, {:error, error(:invalid_request, "the request must be made over TLS")})
+    require_https(
+      conn,
+      config,
+      {:error, error(:invalid_request, "the request must be made over TLS", reason: :insecure_transport)}
+    )
   end
 
   # Authenticate unavailable methods before reporting capabilities, just as
@@ -213,6 +235,7 @@ defmodule AttestoPhoenix.Controller.RegistrationController do
         {:error,
          OAuthError.new(:method_not_allowed, nil,
            status: 405,
+           reason: :method_not_allowed,
            headers: [{"allow", Enum.join(allowed, ", ")}]
          )}
       end
@@ -229,20 +252,25 @@ defmodule AttestoPhoenix.Controller.RegistrationController do
   """
   @spec delete(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def delete(conn, %{"client_id" => client_id}) when is_binary(client_id) do
-    config = Config.resolve!(conn)
-    conn = OAuthError.no_store(conn, config)
+    Telemetry.span(:registration, %{action: :delete, client_id: client_id}, fn ->
+      config = Config.resolve!(conn)
+      conn = OAuthError.no_store(conn, config)
 
-    with :ok <-
-           require_https(
-             conn,
-             config,
-             {:error, error(:invalid_request, "the request must be made over TLS")}
-           ),
-         :ok <- Registration.unregister(config, client_id, registration_bearer_token(conn)) do
-      send_resp(conn, :no_content, "")
-    else
-      {:error, %OAuthError{} = err} -> render_delete_error(conn, err)
-    end
+      with :ok <-
+             require_https(
+               conn,
+               config,
+               {:error, error(:invalid_request, "the request must be made over TLS", reason: :insecure_transport)}
+             ),
+           :ok <- Registration.unregister(config, client_id, registration_bearer_token(conn)) do
+        conn = send_resp(conn, :no_content, "")
+        {conn, %{action: :delete, outcome: :ok, client_id: client_id, status: conn.status || 204}}
+      else
+        {:error, %OAuthError{} = err} ->
+          conn = render_delete_error(conn, err)
+          {conn, registration_error_meta(:delete, client_id, conn, err)}
+      end
+    end)
   end
 
   # ── Request parsing ──────────────────────────────────────────────────────
@@ -260,7 +288,8 @@ defmodule AttestoPhoenix.Controller.RegistrationController do
         {:error,
          error(
            @error_invalid_client_metadata,
-           "registration requests must be #{@content_type_json} (RFC 7591 §3.1)"
+           "registration requests must be #{@content_type_json} (RFC 7591 §3.1)",
+           reason: :unsupported_content_type
          )}
 
       [value] ->
@@ -277,7 +306,8 @@ defmodule AttestoPhoenix.Controller.RegistrationController do
           {:error,
            error(
              @error_invalid_client_metadata,
-             "registration requests must be #{@content_type_json} (RFC 7591 §3.1)"
+             "registration requests must be #{@content_type_json} (RFC 7591 §3.1)",
+             reason: :unsupported_content_type
            )}
         end
 
@@ -285,7 +315,8 @@ defmodule AttestoPhoenix.Controller.RegistrationController do
         {:error,
          error(
            @error_invalid_client_metadata,
-           "registration requests must contain exactly one Content-Type header"
+           "registration requests must contain exactly one Content-Type header",
+           reason: :unsupported_content_type
          )}
     end
   end
@@ -326,5 +357,29 @@ defmodule AttestoPhoenix.Controller.RegistrationController do
 
   defp render_delete_error(conn, %OAuthError{} = err), do: render_error(conn, err)
 
-  defp error(code, description), do: OAuthError.new(code, description, status: 400)
+  defp registration_error_meta(action, client_id, conn, %OAuthError{error: :method_not_allowed, status: 405}) do
+    %{
+      action: action,
+      outcome: :error,
+      error: nil,
+      reason: :method_not_allowed,
+      client_id: client_id,
+      status: conn.status || 405
+    }
+  end
+
+  defp registration_error_meta(action, client_id, conn, %OAuthError{} = err) do
+    %{
+      action: action,
+      outcome: :error,
+      error: err.error,
+      reason: err.reason || err.error,
+      client_id: client_id,
+      status: conn.status || err.status
+    }
+  end
+
+  defp error(code, description, opts) do
+    OAuthError.new(code, description, status: 400, reason: Keyword.get(opts, :reason))
+  end
 end
