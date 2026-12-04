@@ -784,38 +784,39 @@ defmodule AttestoPhoenix.ClientAuthentication do
   # establish what an opaque client previously registered. Without the lookup,
   # only an explicitly classified public client can use the none path.
   defp require_registered_client_auth_method(_config, %CIMDClient{metadata: metadata}, method) do
-    expected = Atom.to_string(method)
+    presented = Atom.to_string(method)
     declared = ClientIdMetadata.auth_methods(metadata)
 
-    if expected in declared do
+    if presented in declared do
       :ok
     else
-      emit_method_mismatch(Enum.join(declared, " "), expected, :method_mismatch, false)
+      registered = diagnostic_registered_method(declared)
+      emit_method_mismatch(registered, presented, :method_mismatch, false)
       {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_mismatch)}
     end
   end
 
   defp require_registered_client_auth_method(config, client, method) do
-    expected = Atom.to_string(method)
+    presented = Atom.to_string(method)
 
     case registered_client_auth_method(config, client) do
-      {:ok, ^expected} ->
+      {:ok, ^presented} ->
         :ok
 
       {:ok, registered} ->
         observed? =
           Config.client_secret_auth_method_policy(config) == :observe and
             registered in ["client_secret_basic", "client_secret_post"] and
-            expected in ["client_secret_basic", "client_secret_post"]
+            presented in ["client_secret_basic", "client_secret_post"]
 
-        emit_method_mismatch(registered, expected, :method_mismatch, observed?)
+        emit_method_mismatch(registered, presented, :method_mismatch, observed?)
 
         if observed?,
           do: :ok,
           else: {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_mismatch)}
 
       {:error, reason} ->
-        emit_method_mismatch(nil, expected, reason, false)
+        emit_method_mismatch(nil, presented, reason, false)
         {:error, error(@error_invalid_client, @client_auth_failed, :client_auth_method_mismatch)}
     end
   end
@@ -832,6 +833,9 @@ defmodule AttestoPhoenix.ClientAuthentication do
       }
     )
   end
+
+  defp diagnostic_registered_method([registered]), do: registered
+  defp diagnostic_registered_method([_first, _second | _rest]), do: :multiple
 
   defp registered_client_auth_method(config, client) do
     case Config.client_auth_method_fun(config) do

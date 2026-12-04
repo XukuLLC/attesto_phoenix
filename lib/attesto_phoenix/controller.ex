@@ -46,7 +46,7 @@ defmodule AttestoPhoenix.Controller do
       AuthorizationRefusal.emit(conn, Config.resolve!(conn), "invalid_request", reason)
     end
 
-    Telemetry.emit_request_validation_exception(conn, controller, reason)
+    Telemetry.emit_request_validation_refusal(conn, controller, reason)
 
     raise Plug.BadRequestError, message: message
   end

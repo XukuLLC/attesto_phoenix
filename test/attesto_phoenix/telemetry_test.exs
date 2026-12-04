@@ -158,16 +158,59 @@ defmodule AttestoPhoenix.TelemetryTest do
 
     test "sanitizes client_id to bounded printable UTF-8 or nil" do
       assert Telemetry.sanitize_client_id("client-123") == "client-123"
+
+      assert Telemetry.sanitize_client_id("client name=\"quoted\"\\path") ==
+               "client name=\"quoted\"\\path"
+
       assert Telemetry.sanitize_client_id(String.duplicate("a", 256)) == String.duplicate("a", 256)
       assert Telemetry.sanitize_client_id(String.duplicate("a", 257)) == nil
+      assert Telemetry.sanitize_client_id("   ") == nil
       assert Telemetry.sanitize_client_id("client\ninjected") == nil
       assert Telemetry.sanitize_client_id("client\r\ninjected") == nil
       assert Telemetry.sanitize_client_id("client\0null") == nil
+      assert Telemetry.sanitize_client_id("client\u0085injected") == nil
       assert Telemetry.sanitize_client_id("client\u2028injected") == nil
       assert Telemetry.sanitize_client_id("client\u2029injected") == nil
+      assert Telemetry.sanitize_client_id("client\u061Cinjected") == nil
+      assert Telemetry.sanitize_client_id("client\u200Einjected") == nil
+      assert Telemetry.sanitize_client_id("client\u202Einjected") == nil
+      assert Telemetry.sanitize_client_id("client\u2066injected") == nil
       assert Telemetry.sanitize_client_id(<<0xFF, 0xFE>>) == nil
       assert Telemetry.sanitize_client_id("") == nil
       assert Telemetry.sanitize_client_id(nil) == nil
+    end
+
+    test "classifies client validation refusals separately from host validation failures" do
+      client_conn = conn(:post, "/oauth/token", %{"grant_type" => "client_credentials", "client_id" => "client-1"})
+      assert :ok = Telemetry.emit_request_validation_refusal(client_conn, TokenController, :query_on_post)
+
+      {_measurements, client_meta} = assert_event([:attesto_phoenix, :token, :stop])
+
+      assert client_meta == %{
+               client_id: "client-1",
+               error: "invalid_request",
+               grant_type: "client_credentials",
+               outcome: :error,
+               reason: :query_on_post,
+               status: 400
+             }
+
+      refute_received {:telemetry_event, [:attesto_phoenix, :token, :exception], _, _}
+
+      host_conn = conn(:post, "/oauth/token", %{"grant_type" => "client_credentials", "client_id" => "client-1"})
+      assert :ok = Telemetry.emit_request_validation_refusal(host_conn, TokenController, :missing_body_analysis)
+
+      {_measurements, host_meta} = assert_event([:attesto_phoenix, :token, :exception])
+
+      assert host_meta == %{
+               client_id: "client-1",
+               error: "invalid_request",
+               grant_type: "client_credentials",
+               kind: :error,
+               outcome: :exception,
+               reason: :missing_body_analysis,
+               status: 400
+             }
     end
 
     test "drops arbitrary extra keys and normalizes unknown error/reason values on span stop" do
@@ -799,11 +842,11 @@ defmodule AttestoPhoenix.TelemetryTest do
       assert %Plug.BadRequestError{} = wrapper.reason
 
       {_sm, _start_meta} = assert_event([:attesto_phoenix, :token, :start])
-      {_meas, dup_meta} = assert_event([:attesto_phoenix, :token, :exception])
+      {_meas, dup_meta} = assert_event([:attesto_phoenix, :token, :stop])
+      refute_received {:telemetry_event, [:attesto_phoenix, :token, :exception], _, _}
 
       assert dup_meta == %{
-               outcome: :exception,
-               kind: :error,
+               outcome: :error,
                grant_type: "client_credentials",
                error: "invalid_request",
                reason: :duplicate_parameter,
@@ -1373,11 +1416,12 @@ defmodule AttestoPhoenix.TelemetryTest do
       assert %Plug.BadRequestError{} = wrapper.reason
 
       {_sm, _start_meta} = assert_event([:attesto_phoenix, :authorization, :start])
-      {_meas, dup_meta} = assert_event([:attesto_phoenix, :authorization, :exception])
+      {_meas, dup_meta} = assert_event([:attesto_phoenix, :authorization, :stop])
+      refute_received {:telemetry_event, [:attesto_phoenix, :authorization, :exception], _, _}
 
       assert dup_meta == %{
-               outcome: :exception,
-               kind: :error,
+               outcome: :error,
+               disposition: :direct,
                error: "invalid_request",
                reason: :duplicate_parameter,
                client_id: nil,
