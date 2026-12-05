@@ -83,6 +83,11 @@ defmodule AttestoPhoenix.DPoP.Adapter do
       htu: htu(config)
     ]
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> maybe_put(
+      :dpop_bound_access_tokens_required,
+      true,
+      config.dpop_bound_access_tokens_required
+    )
   end
 
   @doc "Adapt the configured replay callback to the verifier's 2-arity form."

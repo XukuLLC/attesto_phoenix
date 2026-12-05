@@ -5,6 +5,7 @@ defmodule AttestoPhoenix.ConfigTest do
   import Plug.Test, only: [conn: 2]
 
   alias Attesto.DPoP.NonceStore.ETS
+  alias Attesto.Keystore.StaticAKP
   alias Attesto.RequestObject.Policy
   alias AttestoPhoenix.ClientIdMetadata.Client, as: CIMDClient
   alias AttestoPhoenix.ClientIdMetadata.Fetcher.Req
@@ -40,6 +41,41 @@ defmodule AttestoPhoenix.ConfigTest do
 
     @impl true
     def verification_pems, do: [signing_pem()]
+  end
+
+  defmodule ExternalClassicalSigner do
+    @behaviour Attesto.Keystore
+    @behaviour Attesto.Signer
+
+    @private JOSE.JWK.generate_key({:rsa, 2048})
+    @public @private |> JOSE.JWK.to_public() |> JOSE.JWK.to_map() |> elem(1)
+
+    @impl true
+    def signing_jwk, do: @public
+
+    @impl true
+    def verification_jwks, do: [@public]
+
+    @impl true
+    def sign(_input, _alg), do: raise("configuration validation must not invoke sign/2")
+  end
+
+  defmodule ExternalConfiguredSigner do
+    @behaviour Attesto.Keystore
+    @behaviour Attesto.Signer
+
+    @impl true
+    def signing_jwk do
+      :attesto_phoenix
+      |> Application.fetch_env!(__MODULE__)
+      |> Keyword.fetch!(:signing_jwk)
+    end
+
+    @impl true
+    def verification_jwks, do: [signing_jwk()]
+
+    @impl true
+    def sign(_input, _alg), do: raise("configuration validation must not invoke sign/2")
   end
 
   # A behaviour module that implements every ClientStore callback the resolver
@@ -286,6 +322,45 @@ defmodule AttestoPhoenix.ConfigTest do
 
       assert_raise ArgumentError, ~r/:post_quantum_signatures must be true or false/, fn ->
         config(post_quantum_signatures: :enabled)
+      end
+    end
+
+    test "rejects a known ML-DSA access-token signer during Phoenix config preparation" do
+      assert_raise ArgumentError,
+                   ~r/access-token keystore .*ML-DSA.*:post_quantum_signatures to be true/,
+                   fn ->
+                     config(
+                       access_token_keystore: StaticAKP,
+                       post_quantum_signatures: false
+                     )
+                   end
+    end
+
+    test "external signer policy reads only the public JWK during config preparation" do
+      assert %Config{access_token_keystore: ExternalClassicalSigner} =
+               config(access_token_keystore: ExternalClassicalSigner)
+    end
+
+    test "rejects an external ML-DSA signer during Phoenix config preparation" do
+      case Attesto.MLDSA.generate_key("ML-DSA-44") do
+        {:ok, private_jwk} ->
+          Application.put_env(:attesto_phoenix, ExternalConfiguredSigner,
+            signing_jwk: Attesto.Key.public_map(private_jwk)
+          )
+
+          on_exit(fn -> Application.delete_env(:attesto_phoenix, ExternalConfiguredSigner) end)
+
+          assert_raise ArgumentError,
+                       ~r/signs with ML-DSA-44 and requires :post_quantum_signatures to be true/,
+                       fn ->
+                         config(
+                           access_token_keystore: ExternalConfiguredSigner,
+                           post_quantum_signatures: false
+                         )
+                       end
+
+        {:error, :unsupported} ->
+          :ok
       end
     end
 
@@ -848,6 +923,17 @@ defmodule AttestoPhoenix.ConfigTest do
   end
 
   describe "DPoP nonce configuration" do
+    test "an authorization-server-wide DPoP requirement needs DPoP enabled" do
+      assert %Config{dpop_bound_access_tokens_required: true} =
+               config(dpop_bound_access_tokens_required: true)
+
+      assert_raise ArgumentError,
+                   ~r/:dpop_bound_access_tokens_required cannot be true when :dpop_enabled is false/,
+                   fn ->
+                     config(dpop_enabled: false, dpop_bound_access_tokens_required: true)
+                   end
+    end
+
     test "required nonce enforcement needs DPoP and a capable store" do
       assert_raise ArgumentError, ~r/:nonce_store must select a capable module/, fn ->
         config(dpop_nonce_required: true, nonce_store: nil)
@@ -881,6 +967,7 @@ defmodule AttestoPhoenix.ConfigTest do
         :authorization_response_iss,
         :require_https,
         :dpop_enabled,
+        :dpop_bound_access_tokens_required,
         :dpop_nonce_required,
         :mtls_enabled,
         :registration_enabled

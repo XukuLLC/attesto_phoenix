@@ -10,7 +10,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Metadata do
   the corresponding endpoint policies.
   """
 
-  alias Attesto.{MapParams, SigningAlg}
+  alias Attesto.{JWS, MapParams, SigningAlg}
   alias AttestoPhoenix.AuthorizationServer.RequestObjectMetadata
   alias AttestoPhoenix.Config
 
@@ -113,6 +113,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Metadata do
       "tls_client_certificate_bound_access_tokens",
       tls_client_certificate_bound_access_tokens(config)
     )
+    |> MapParams.put_optional(
+      "dpop_bound_access_tokens_required",
+      dpop_bound_access_tokens_required(config)
+    )
     |> MapParams.put_optional("mtls_endpoint_aliases", config.mtls_endpoint_aliases)
     |> put_signing_alg_metadata(signing_alg_values)
     |> put_introspection_auth_signing_alg_values_supported(config)
@@ -128,13 +132,17 @@ defmodule AttestoPhoenix.AuthorizationServer.Metadata do
   @doc false
   @spec classical_keystore_signing_algs(module(), [String.t()]) :: [String.t()]
   def classical_keystore_signing_algs(keystore, fallback \\ []) when is_atom(keystore) and is_list(fallback) do
-    keystore
-    |> SigningAlg.keystore_algs()
-    |> Enum.reject(&SigningAlg.post_quantum_alg?/1)
+    case JWS.current_signing_context(keystore).alg do
+      alg when is_binary(alg) -> Enum.reject([alg], &SigningAlg.post_quantum_alg?/1)
+    end
     |> case do
       [] -> fallback
       algs -> algs
     end
+  rescue
+    _error -> fallback
+  catch
+    _kind, _reason -> fallback
   end
 
   defp signing_alg_values(metadata, config, opts) do
@@ -145,13 +153,16 @@ defmodule AttestoPhoenix.AuthorizationServer.Metadata do
       _nil ->
         case Map.get(metadata, "id_token_signing_alg_values_supported") do
           algs when is_list(algs) -> Enum.reject(algs, &SigningAlg.post_quantum_alg?/1)
-          _nil -> classical_keystore_signing_algs(config.keystore)
+          _nil -> id_token_signing_alg_values(config)
         end
     end
   end
 
   defp refresh_expiration_types(%Config{refresh_token_expiration_metadata: true}), do: ["token_timeout"]
   defp refresh_expiration_types(_config), do: nil
+
+  defp dpop_bound_access_tokens_required(%Config{dpop_bound_access_tokens_required: true}), do: true
+  defp dpop_bound_access_tokens_required(_config), do: nil
 
   defp put_signing_alg_metadata(metadata, []), do: metadata
 
@@ -282,6 +293,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Metadata do
     end
   end
 
+  defp tls_client_certificate_bound_access_tokens(%Config{dpop_bound_access_tokens_required: true}), do: nil
   defp tls_client_certificate_bound_access_tokens(%Config{mtls_enabled: true}), do: true
   defp tls_client_certificate_bound_access_tokens(%Config{}), do: nil
 end

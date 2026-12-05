@@ -183,7 +183,7 @@ def deps do
 end
 ```
 
-Requires `attesto >= 2.36.0 and < 3.0.0`.
+Requires `attesto >= 2.37.0 and < 3.0.0`.
 
 For `prompt=login`, the authentication callback must return `auth_time` at or
 later than `auth_opts.parked_at` on an interaction resume. Fresh requests allow
@@ -641,6 +641,8 @@ config :my_app, AttestoPhoenix.Config,
   authorization_code_ttl: 60,
   authorization_grant_id_claim: "https://api.example.com/claims/oauth_grant_id",
   dpop_enabled: true,
+  # Experimental AS-wide policy from draft-emelia-oauth-as-metadata-dpop-required-00:
+  dpop_bound_access_tokens_required: false,
   dpop_nonce_required: false,
   mtls_enabled: false,                 # RFC 8705 certificate-bound tokens
   # The terminator must overwrite, never append/forward, the client-cert header.
@@ -661,6 +663,28 @@ config :my_app, AttestoPhoenix.Config,
     default_resources_for: {MyApp.OAuth, :default_resources} # optional (client, scope -> [uri]) when no resource is sent
   ]
 ```
+
+When `dpop_bound_access_tokens_required: true`, every token request must carry
+a valid DPoP proof, every issued access token is DPoP-bound, and RFC 8414/OIDC
+metadata advertises `dpop_bound_access_tokens_required: true`. Protected
+resources using the same configuration also refuse Bearer presentation and
+return an algorithm-bearing DPoP challenge. The option is off by default and
+explicitly experimental because the individual Internet-Draft can change.
+Enabling it also makes PKCE mandatory for authorization-code clients. Existing
+unbound confidential-client refresh tokens remain redeemable only when the
+refresh request supplies a valid DPoP proof; the newly issued access token is
+bound to that proof. Public-client refresh-token families that were already
+bound to a DPoP key retain their existing key-binding checks.
+
+Do not combine the server-wide DPoP requirement with a per-client mTLS-bound
+token requirement: a token carries one sender constraint, so the token endpoint
+returns `invalid_client` for that contradictory client policy. The discovery
+documents consequently omit `tls_client_certificate_bound_access_tokens` when
+the server-wide DPoP requirement is enabled, even if mTLS client authentication
+remains available. At protected resources, a client certificate accompanying a
+valid DPoP-bound token is rejected by default; set the route-level core option
+`allow_ambient_mtls: true` only when the TLS listener unavoidably supplies an
+ambient certificate and the resource intentionally accepts that combination.
 
 The bundled Ecto refresh store encrypts the retry record used by a non-zero
 refresh-rotation grace period. Load its key from runtime configuration:
@@ -1610,7 +1634,8 @@ default: it is the value the 2025 audience-injection attack (CVE-2025-27370,
 CVE-2025-27371) relies on, where a malicious authorization server republishes
 this server's token endpoint as its own and replays the assertion a shared-key
 client signs for it. A deployment whose clients still send an endpoint URL, or
-a FAPI-CIBA test plan that does, lists it explicitly:
+a FAPI-CIBA test plan that does, can list it explicitly as a temporary,
+nonconforming compatibility mode:
 
 ```elixir
 client_assertion_audiences: fn config ->
@@ -1625,7 +1650,9 @@ end
 Successful assertions with a non-issuer audience emit
 `[:attesto_phoenix, :client_authentication, :legacy_assertion_audience]` with
 neutral method metadata so a host can measure migration progress and remove
-the extra values.
+the extra values. RFC 10070 requires the authorization-server issuer as the
+sole audience for JWT client authentication. Endpoint-audience compatibility
+is deprecated and will be removed in AttestoPhoenix 6.0.
 
 Token introspection releases an active response only to a caller entitled to
 the token. Since 4.3, without `:introspection_authorize`, that is the client

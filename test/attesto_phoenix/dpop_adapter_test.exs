@@ -133,6 +133,17 @@ defmodule AttestoPhoenix.DPoP.AdapterTest do
     assert opts[:htu].(conn) == "https://configured.example/reports"
   end
 
+  test "propagates an AS-wide DPoP requirement to protected resources" do
+    optional = Adapter.protected_resource_opts(config([]))
+    refute Keyword.has_key?(optional, :dpop_bound_access_tokens_required)
+
+    required =
+      config(dpop_bound_access_tokens_required: true)
+      |> Adapter.protected_resource_opts()
+
+    assert required[:dpop_bound_access_tokens_required] == true
+  end
+
   test "required nonce storage faults fail loudly instead of accepting a proof or emitting a malformed nonce" do
     opts =
       config(dpop_nonce_required: true, nonce_store: InvalidNonceCallbacks)

@@ -6,6 +6,46 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [5.3.0] - 2026-12-05
+
+Requires `attesto >= 2.37.0 and < 3.0.0`.
+
+### Added
+
+- `AttestoPhoenix.Config.dpop_bound_access_tokens_required` is an explicit,
+  default-off opt-in to the experimental authorization-server metadata policy.
+  It requires a DPoP proof at the token endpoint, binds every issued access
+  token, advertises the requirement in OAuth/OIDC metadata, and makes protected
+  resources using the same configuration refuse Bearer presentation with an
+  algorithm-bearing DPoP challenge.
+- RFC 9728 protected-resource metadata now publishes the server-wide DPoP
+  requirement and accepted proof algorithms. Authorization-server and
+  protected-resource metadata omit the mTLS-bound-token flag while that policy
+  makes DPoP the sole access-token sender constraint.
+
+### Changed
+
+- Attesto 2.37 rejects an entire verification inventory when any configured
+  entry is invalid, a verification callback fails, or the set is empty; JWKS
+  publication and rotation diagnostics also verify that the current signer is
+  present. Operators should run `Attesto.Keystore.rotation_health/1` before
+  upgrading, especially when verification keys come from remote services.
+- A client cannot simultaneously require DPoP-bound and mTLS-bound access
+  tokens, because Attesto issues one RFC `cnf` sender constraint per token; the
+  token endpoint returns a bounded `invalid_client` error for that contradictory
+  client policy instead of raising.
+- Enabling the server-wide DPoP policy makes PKCE mandatory, requires DPoP on
+  refresh requests that present existing unbound confidential-client refresh
+  tokens, and binds the resulting access token to the presented proof. An
+  ambient client certificate alongside a DPoP token remains rejected unless a
+  protected-resource route explicitly opts into `allow_ambient_mtls`.
+- ID Token, signed UserInfo, JARM, and signed introspection metadata now follows
+  the general keystore's current signing key rather than every verification key
+  retained during rotation overlap.
+- Non-issuer JWT client-assertion audiences are documented as a deprecated,
+  nonconforming compatibility mode. RFC 10070's issuer-only audience is the
+  default; endpoint-audience compatibility is scheduled for removal in 6.0.
+
 ## [5.2.0] - 2026-12-04
 
 Requires `attesto >= 2.36.0 and < 3.0.0`.

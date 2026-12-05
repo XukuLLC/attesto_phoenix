@@ -461,6 +461,30 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraintTest do
   end
 
   describe "client_requires_dpop?/2 and client_requires_mtls?/2" do
+    test "the authorization-server-wide policy requires DPoP for every client" do
+      config = base_config(dpop_bound_access_tokens_required: true)
+
+      assert SenderConstraint.client_requires_dpop?(config, @plain)
+
+      assert {:error, %OAuthError{reason: :dpop_proof_required}} =
+               SenderConstraint.resolve(config, input([]), @plain)
+    end
+
+    test "the AS-wide DPoP policy returns a bounded error for a client that requires mTLS" do
+      config =
+        base_config(
+          dpop_bound_access_tokens_required: true,
+          mtls_enabled: true
+        )
+
+      assert {:error,
+              %OAuthError{
+                error: :invalid_client,
+                reason: :conflicting_sender_constraints,
+                error_description: "client sender-constraint policy is contradictory"
+              }} = SenderConstraint.resolve(config, input([]), @mtls_required)
+    end
+
     test "read the config callbacks and default to not required only when absent" do
       config = base_config()
       bare = bare_config()

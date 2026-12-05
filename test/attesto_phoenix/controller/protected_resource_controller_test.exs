@@ -99,6 +99,48 @@ defmodule AttestoPhoenix.Controller.ProtectedResourceControllerTest do
       assert body["bearer_methods_supported"] == ["header", "body"]
     end
 
+    test "advertises the AS-wide DPoP requirement and accepted proof algorithms" do
+      body =
+        call_show(
+          host_config(dpop_bound_access_tokens_required: true),
+          protocol_config()
+        )
+        |> decode_body()
+
+      assert body["dpop_bound_access_tokens_required"] == true
+      assert body["dpop_signing_alg_values_supported"] == Attesto.DPoP.allowed_algs()
+      assert body["bearer_methods_supported"] == []
+      refute Map.has_key?(body, "tls_client_certificate_bound_access_tokens")
+    end
+
+    test "advertises post-quantum DPoP algorithms only under the explicit policy" do
+      body =
+        call_show(
+          host_config(
+            dpop_bound_access_tokens_required: true,
+            post_quantum_signatures: true
+          ),
+          protocol_config()
+        )
+        |> decode_body()
+
+      assert body["dpop_signing_alg_values_supported"] == Attesto.DPoP.allowed_algs(post_quantum: true)
+    end
+
+    test "advertises mTLS-bound tokens only when DPoP is not required server-wide" do
+      mtls = call_show(host_config(mtls_enabled: true), protocol_config()) |> decode_body()
+
+      dpop =
+        call_show(
+          host_config(mtls_enabled: true, dpop_bound_access_tokens_required: true),
+          protocol_config()
+        )
+        |> decode_body()
+
+      assert mtls["tls_client_certificate_bound_access_tokens"] == true
+      refute Map.has_key?(dpop, "tls_client_certificate_bound_access_tokens")
+    end
+
     test "resource follows the protocol audience (the resource identifier)" do
       body =
         call_show(host_config(), protocol_config("https://other.example/api")) |> decode_body()

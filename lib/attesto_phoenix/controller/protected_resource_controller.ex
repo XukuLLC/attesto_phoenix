@@ -36,6 +36,13 @@ defmodule AttestoPhoenix.Controller.ProtectedResourceController do
       `AttestoPhoenix.Plug.Authenticate`; add `"body"` only when the resource
       server intentionally accepts RFC 6750 §2.2 form-body `access_token`
       credentials.
+    * `dpop_bound_access_tokens_required` and
+      `dpop_signing_alg_values_supported` - published when the same
+      configuration requires DPoP-bound access tokens server-wide. The
+      accepted algorithms come from the proof-verification policy.
+    * `tls_client_certificate_bound_access_tokens` - published when mTLS-bound
+      access tokens are enabled, except when the server-wide DPoP requirement
+      makes DPoP the sole access-token sender constraint.
 
   The response carries no secrets and is identical for every caller, so it is
   served unauthenticated, and RFC 9728 §3.1 permits caching, so a public,
@@ -142,9 +149,28 @@ defmodule AttestoPhoenix.Controller.ProtectedResourceController do
       # methods the resource server accepts, from `AttestoPhoenix.Config`
       # `:bearer_methods_supported` (default `["header"]`, matching
       # `AttestoPhoenix.Plug.Authenticate`).
-      bearer_methods_supported: config.bearer_methods_supported
+      bearer_methods_supported: bearer_methods_supported(config),
+      dpop_bound_access_tokens_required: dpop_required(config),
+      dpop_signing_alg_values_supported: dpop_signing_algs(config),
+      tls_client_certificate_bound_access_tokens: mtls_bound_tokens(config)
     ]
   end
+
+  defp dpop_required(%Config{dpop_bound_access_tokens_required: true}), do: true
+  defp dpop_required(%Config{}), do: nil
+
+  defp bearer_methods_supported(%Config{dpop_bound_access_tokens_required: true}), do: []
+  defp bearer_methods_supported(%Config{} = config), do: config.bearer_methods_supported
+
+  defp dpop_signing_algs(%Config{dpop_bound_access_tokens_required: true} = config) do
+    Attesto.DPoP.allowed_algs(post_quantum: config.post_quantum_signatures)
+  end
+
+  defp dpop_signing_algs(%Config{}), do: nil
+
+  defp mtls_bound_tokens(%Config{dpop_bound_access_tokens_required: true}), do: nil
+  defp mtls_bound_tokens(%Config{mtls_enabled: true}), do: true
+  defp mtls_bound_tokens(%Config{}), do: nil
 
   defp presence([]), do: nil
   defp presence(list) when is_list(list), do: list
