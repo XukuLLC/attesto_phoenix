@@ -1587,6 +1587,28 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
       assert body(conn)["error"] == "invalid_client"
       assert body(conn)["error_description"] =~ "certificate"
     end
+
+    test "AS-wide DPoP plus a per-client mTLS requirement returns a bounded OAuth error" do
+      enable_minting()
+      {proof, _jkt} = dpop_proof_and_jkt([])
+
+      put_config(
+        dpop_bound_access_tokens_required: true,
+        mtls_enabled: true,
+        cert_der: fn _conn -> nil end,
+        trusted_proxies: [:loopback],
+        client_requires_mtls?: fn _client -> true end
+      )
+
+      conn = post_dpop("client_credentials", proof)
+
+      assert conn.status == 400
+
+      assert body(conn) == %{
+               "error" => "invalid_client",
+               "error_description" => "client sender-constraint policy is contradictory"
+             }
+    end
   end
 
   # FIX 3 - DPoP NONCE (RFC 9449 §8/§9).
@@ -1761,6 +1783,99 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
 
       assert conn.status == 200
       assert body(conn)["token_type"] == "DPoP"
+    end
+
+    test "the AS-wide policy binds a client-credentials access token to the presented proof" do
+      enable_minting()
+      {proof, jkt} = dpop_proof_and_jkt([])
+
+      put_config(dpop_bound_access_tokens_required: true)
+
+      conn = post_dpop("client_credentials", proof)
+
+      assert conn.status == 200
+      assert body(conn)["token_type"] == "DPoP"
+      assert peek_claims(body(conn)["access_token"])["cnf"]["jkt"] == jkt
+    end
+
+    test "the AS-wide policy binds an authorization-code access token to the presented proof" do
+      enable_minting()
+      code_store = start_code_store("oc_sub-1", ["openid"])
+      {proof, jkt} = dpop_proof_and_jkt([])
+
+      put_config(
+        code_store: code_store,
+        dpop_bound_access_tokens_required: true
+      )
+
+      conn =
+        post_dpop_auth_code(
+          %{
+            "client_id" => "public-1",
+            "code" => Process.get(:auth_code),
+            "code_verifier" => @code_verifier,
+            "redirect_uri" => @redirect_uri
+          },
+          proof
+        )
+
+      assert conn.status == 200
+      assert body(conn)["token_type"] == "DPoP"
+      assert peek_claims(body(conn)["access_token"])["cnf"]["jkt"] == jkt
+    end
+
+    @tag registered_auth_method: :client_secret_basic
+    test "enabling AS-wide DPoP migrates an existing unbound confidential refresh token" do
+      enable_minting()
+      start_refresh_store()
+
+      code_store =
+        start_unbound_confidential_code_store(
+          "oc_sub-1",
+          ["openid", "offline_access"],
+          code_challenge: @code_challenge,
+          code_challenge_method: "S256"
+        )
+
+      put_config(
+        refresh_store: Attesto.RefreshStore.ETS,
+        code_store: code_store,
+        require_pkce: false
+      )
+
+      initial =
+        post_token_with_basic_auth(%{
+          "grant_type" => "authorization_code",
+          "code" => Process.get(:auth_code),
+          "redirect_uri" => @redirect_uri,
+          "code_verifier" => @code_verifier
+        })
+
+      assert initial.status == 200
+      refresh_token = body(initial)["refresh_token"]
+      assert {:ok, stored} = Attesto.RefreshStore.ETS.get(Attesto.Secret.hash(refresh_token))
+      assert stored.data.dpop_jkt == nil
+
+      put_config(dpop_bound_access_tokens_required: true)
+
+      refused =
+        post_token_with_basic_auth(%{
+          "grant_type" => "refresh_token",
+          "refresh_token" => refresh_token,
+          "scope" => "openid offline_access"
+        })
+
+      assert refused.status == 400
+      assert body(refused)["error"] == "invalid_request"
+      assert body(refused)["error_description"] =~ "DPoP"
+      assert {:ok, %{consumed: false}} = Attesto.RefreshStore.ETS.get(Attesto.Secret.hash(refresh_token))
+
+      {proof, jkt} = dpop_proof_and_jkt([])
+      rotated = post_dpop_confidential_refresh(refresh_token, proof)
+
+      assert rotated.status == 200
+      assert body(rotated)["token_type"] == "DPoP"
+      assert peek_claims(body(rotated)["access_token"])["cnf"]["jkt"] == jkt
     end
 
     test "a DPoP-required client calling without proof is rejected, not downgraded" do

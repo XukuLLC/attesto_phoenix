@@ -467,6 +467,36 @@ defmodule AttestoPhoenix.Controller.DiscoveryControllerTest do
       assert body["mtls_endpoint_aliases"] == aliases
     end
 
+    test "advertises an explicitly enabled authorization-server-wide DPoP requirement" do
+      default = call_show(host_config(), protocol_config()) |> decode_body()
+
+      required =
+        call_show(
+          host_config(dpop_bound_access_tokens_required: true),
+          protocol_config()
+        )
+        |> decode_body()
+
+      refute Map.has_key?(default, "dpop_bound_access_tokens_required")
+      assert required["dpop_bound_access_tokens_required"] == true
+    end
+
+    test "does not advertise mTLS-bound access tokens under the AS-wide DPoP policy" do
+      body =
+        call_show(
+          host_config(
+            mtls_enabled: true,
+            dpop_bound_access_tokens_required: true,
+            cert_der: fn _conn -> nil end
+          ),
+          protocol_config()
+        )
+        |> decode_body()
+
+      assert body["dpop_bound_access_tokens_required"] == true
+      refute Map.has_key?(body, "tls_client_certificate_bound_access_tokens")
+    end
+
     test "advertises attest_jwt_client_auth only when Wallet Provider keys are configured" do
       without_keys = call_show(host_config(), protocol_config()) |> decode_body()
 
@@ -683,6 +713,20 @@ defmodule AttestoPhoenix.Controller.DiscoveryControllerTest do
       def verification_pems, do: [@pem]
     end
 
+    defmodule OverlapKeystore do
+      @moduledoc false
+      @behaviour Attesto.Keystore
+
+      @current JOSE.JWK.generate_key({:okp, :Ed25519}) |> JOSE.JWK.to_pem() |> elem(1)
+      @outgoing JOSE.JWK.generate_key({:rsa, 2048}) |> JOSE.JWK.to_pem() |> elem(1)
+
+      @impl true
+      def signing_pem, do: @current
+
+      @impl true
+      def verification_pems, do: [@outgoing, @current]
+    end
+
     test "advertises Ed25519 rather than deprecated EdDSA for an Ed25519 keystore" do
       host = host_config(keystore: Ed25519Keystore, openid_provider: true)
 
@@ -709,6 +753,42 @@ defmodule AttestoPhoenix.Controller.DiscoveryControllerTest do
         |> decode_body()
 
       assert oidc_body["id_token_signing_alg_values_supported"] == ["Ed25519"]
+      assert oidc_body["authorization_signing_alg_values_supported"] == ["Ed25519"]
+      assert oidc_body["introspection_signing_alg_values_supported"] == ["Ed25519"]
+    end
+
+    test "advertises only the current signer during verification-key overlap" do
+      host =
+        host_config(
+          keystore: OverlapKeystore,
+          openid_provider: true,
+          client_userinfo_signed_response_alg: fn _client -> nil end
+        )
+
+      protocol =
+        ProtocolConfig.new(
+          issuer: @issuer,
+          audience: "https://api.example.com",
+          keystore: OverlapKeystore,
+          principal_kinds: [
+            PrincipalKind.new("client", "oc_", required_claims: [{"client_id", :non_empty_string}])
+          ]
+        )
+
+      oauth_body = call_show(host, protocol) |> decode_body()
+
+      assert oauth_body["authorization_signing_alg_values_supported"] == ["Ed25519"]
+      assert oauth_body["introspection_signing_alg_values_supported"] == ["Ed25519"]
+
+      oidc_body =
+        conn(:get, "/.well-known/openid-configuration")
+        |> put_private(:attesto_phoenix_config, host)
+        |> put_private(:attesto_protocol_config, protocol)
+        |> OpenIDConfigurationController.show(%{})
+        |> decode_body()
+
+      assert oidc_body["id_token_signing_alg_values_supported"] == ["Ed25519"]
+      assert oidc_body["userinfo_signing_alg_values_supported"] == ["Ed25519"]
       assert oidc_body["authorization_signing_alg_values_supported"] == ["Ed25519"]
       assert oidc_body["introspection_signing_alg_values_supported"] == ["Ed25519"]
     end

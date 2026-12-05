@@ -136,6 +136,8 @@ defmodule AttestoPhoenix.ProtectedResource do
   @doc false
   @spec authenticate_opts(Config.t(), String.t() | nil, keyword()) :: keyword()
   def authenticate_opts(%Config{} = config, resource_metadata, overrides) when is_list(overrides) do
+    overrides = enforce_server_dpop_policy!(config, overrides)
+
     [config: attesto_config(config), claims_key: @claims_key]
     |> Keyword.put(:bearer_methods, config.bearer_methods_supported)
     |> put_optional(:send_error, config.send_error)
@@ -214,6 +216,22 @@ defmodule AttestoPhoenix.ProtectedResource do
 
     if Keyword.has_key?(overrides, :origin), do: Keyword.delete(opts, :htu), else: opts
   end
+
+  # A route may strengthen a default-off host policy, but it cannot silently
+  # turn off the authorization-server-wide requirement advertised to clients.
+  # Raising here treats the contradiction as host configuration, before a
+  # request can be authenticated under weaker rules than discovery promises.
+  defp enforce_server_dpop_policy!(%Config{dpop_bound_access_tokens_required: true}, overrides) do
+    if Enum.any?(overrides, &match?({:dpop_bound_access_tokens_required, false}, &1)) do
+      raise ArgumentError,
+            "#{inspect(__MODULE__)}: a route cannot disable " <>
+              ":dpop_bound_access_tokens_required while the server-wide policy is enabled"
+    end
+
+    Keyword.put(overrides, :dpop_bound_access_tokens_required, true)
+  end
+
+  defp enforce_server_dpop_policy!(%Config{}, overrides), do: overrides
 
   defp put_optional(opts, _key, nil), do: opts
   defp put_optional(opts, key, value), do: Keyword.put(opts, key, value)

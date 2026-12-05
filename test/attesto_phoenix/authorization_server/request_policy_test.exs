@@ -79,6 +79,16 @@ defmodule AttestoPhoenix.AuthorizationServer.RequestPolicyTest do
       assert RequestPolicy.require_pkce?(config(require_pkce: false), @dpop)
     end
 
+    test "the AS-wide DPoP policy requires PKCE for a plain confidential client" do
+      assert RequestPolicy.require_pkce?(
+               config(
+                 require_pkce: false,
+                 dpop_bound_access_tokens_required: true
+               ),
+               @confidential
+             )
+    end
+
     test "an mTLS sender-constrained client requires PKCE despite the relaxed flag" do
       assert RequestPolicy.require_pkce?(config(require_pkce: false), @mtls)
     end

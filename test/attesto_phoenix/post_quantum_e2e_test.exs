@@ -44,7 +44,16 @@ defmodule AttestoPhoenix.PostQuantumE2ETest do
       Application.delete_env(:attesto, StaticAKP)
     end)
 
-    {:ok, generated: generated}
+    case generated do
+      {:ok, _private_jwk} ->
+        {:ok, generated: generated}
+
+      {:error, :unsupported} ->
+        {:skip, "ML-DSA requires an OTP 29/OpenSSL 3.5-capable runtime"}
+
+      {:error, reason} ->
+        flunk("ML-DSA key generation failed on a capable runtime: #{inspect(reason)}")
+    end
   end
 
   test "ML-DSA issuance, local verification, JWKS, and discovery agree", %{generated: generated} do
@@ -211,9 +220,9 @@ defmodule AttestoPhoenix.PostQuantumE2ETest do
         assert cc_conn.status == 200
         mldsa_token = JSON.decode!(cc_conn.resp_body)["access_token"]
 
-        # Default classical config (access_token_keystore: nil, post_quantum_signatures: false)
-        # issues classical access tokens and fails closed on ML-DSA verification even when
-        # StaticAKP is present in the verification inventory.
+        # Default classical config (access_token_keystore: nil,
+        # post_quantum_signatures: false) issues classical access tokens and
+        # fails closed on ML-DSA verification.
         classical_issuer = full_host_config(access_token_keystore: nil, post_quantum_signatures: false)
 
         classical_cc =
@@ -227,7 +236,7 @@ defmodule AttestoPhoenix.PostQuantumE2ETest do
         assert classical_cc.status == 200
         assert token_header(JSON.decode!(classical_cc.resp_body)["access_token"])["alg"] == "RS256"
 
-        classical_verifier = full_host_config(post_quantum_signatures: false)
+        classical_verifier = classical_issuer
         assert {:error, _reason} = Token.verify(Config.to_attesto_config(classical_verifier), mldsa_token)
 
         denied =

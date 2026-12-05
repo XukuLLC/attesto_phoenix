@@ -46,9 +46,10 @@ defmodule AttestoPhoenix.DependencyRequirementsTest do
         # requires 2.33.0 for shared FAPI-CIBA Draft 04 metadata validation and
         # registered request-signing enforcement, 5.1 requires 2.35.0 for its
         # separately configurable access-token keystore and post-quantum
-        # token/DPoP verification policy, and 5.2 requires 2.36.0 for the
-        # shared telemetry client-ID sanitizer.
-        assert Version.match?("2.36.0", requirement)
+        # token/DPoP verification policy, 5.2 requires 2.36.0 for the shared
+        # telemetry sanitizer, and 5.3 requires 2.37.0 for DPoP-only resources.
+        assert Version.match?("2.37.0", requirement)
+        refute Version.match?("2.36.0", requirement)
         refute Version.match?("2.35.0", requirement)
         refute Version.match?("2.34.0", requirement)
         refute Version.match?("2.33.0", requirement)
@@ -127,7 +128,8 @@ defmodule AttestoPhoenix.DependencyRequirementsTest do
   test "an empty source path selects the released requirement" do
     with_environment(%{"ATTESTO_SOURCE_PATH" => "", "ATTESTO_PATH" => nil}, fn ->
       assert {:attesto, requirement} = dependency!(:attesto)
-      assert Version.match?("2.36.0", requirement)
+      assert Version.match?("2.37.0", requirement)
+      refute Version.match?("2.36.0", requirement)
       refute Version.match?("2.35.0", requirement)
       refute Version.match?("2.34.0", requirement)
       refute Version.match?("2.33.0", requirement)
@@ -186,7 +188,7 @@ defmodule AttestoPhoenix.DependencyRequirementsTest do
     metadata = File.read!(Path.join(output_path, "hex_metadata.config"))
     assert metadata =~ ~s(<<"version">>,<<"#{Mix.Project.config()[:version]}">>)
     assert metadata =~ ~s(<<"name">>,<<"attesto">>)
-    assert metadata =~ ~s(<<"requirement">>,<<">= 2.36.0 and < 3.0.0">>)
+    assert metadata =~ ~s(<<"requirement">>,<<">= 2.37.0 and < 3.0.0">>)
     assert File.regular?(Path.join(output_path, "guides/upgrade_5_0.md"))
     assert File.regular?(Path.join(output_path, "guides/upgrade_4_0.md"))
   end

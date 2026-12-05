@@ -49,7 +49,10 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
 
   A client's required constraint therefore cannot be satisfied by presenting a
   *different* valid constraint: the per-client policy is enforced on its own
-  terms before any opportunistic binding is considered.
+  terms before any opportunistic binding is considered. A host policy that
+  requires both DPoP and mTLS for the same client receives a bounded
+  `invalid_client` token-endpoint error; this implementation issues one RFC
+  `cnf` sender constraint per access token.
 
   Only when the client requires neither constraint does opportunistic
   precedence apply: DPoP takes precedence when a proof is presented
@@ -141,15 +144,26 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
   end
 
   defp do_resolve(%Config{} = config, input, client) do
+    requires_dpop? = client_requires_dpop?(config, client)
+    requires_mtls? = client_requires_mtls?(config, client)
+
     # Resolve the client's REQUIRED constraint first: a per-client policy must
     # be enforced on its own terms, so a client cannot satisfy its required
     # constraint by presenting a DIFFERENT (valid) one. Only a client that
     # requires neither falls through to opportunistic binding.
     cond do
-      client_requires_dpop?(config, client) ->
+      requires_dpop? and requires_mtls? ->
+        {:error,
+         error(
+           @error_invalid_client,
+           "client sender-constraint policy is contradictory",
+           reason: :conflicting_sender_constraints
+         )}
+
+      requires_dpop? ->
         resolve_required_dpop(config, input)
 
-      client_requires_mtls?(config, client) ->
+      requires_mtls? ->
         resolve_required_mtls(config, input)
 
       true ->
@@ -293,6 +307,8 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
   raises as a host integration fault.
   """
   @spec client_requires_dpop?(Config.t(), term()) :: boolean()
+  def client_requires_dpop?(%Config{dpop_bound_access_tokens_required: true}, _client), do: true
+
   # A CIMD client (`draft-ietf-oauth-client-id-metadata-document-03`) is governed
   # by its metadata document, not the host's per-client sender-constraint policy,
   # so the host callback does not apply: it does not require DPoP.

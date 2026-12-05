@@ -144,6 +144,120 @@ defmodule AttestoPhoenix.Plug.AuthenticateTest do
     assert_receive {:event, %AttestoPhoenix.Event{name: :auth_succeeded, subject: @subject}}
   end
 
+  test "an AS-wide DPoP requirement rejects Bearer presentation at protected resources", %{
+    config: config
+  } do
+    config = %{config | dpop_bound_access_tokens_required: true}
+    token = mint(config, scope: "openid read:reports")
+
+    conn =
+      :get
+      |> conn("/reports")
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> Authenticate.call(Authenticate.init(config: config))
+
+    assert conn.halted
+    assert conn.status == 401
+    assert JSON.decode!(conn.resp_body)["error_description"] == "dpop_proof_required"
+    assert ["DPoP " <> challenge] = get_resp_header(conn, "www-authenticate")
+    assert challenge =~ ~s(algs=")
+    assert challenge =~ "ES256"
+  end
+
+  test "an AS-wide DPoP requirement uses DPoP plus algs for the pre-auth challenge", %{
+    config: config
+  } do
+    config = %{config | dpop_bound_access_tokens_required: true}
+
+    response =
+      :get
+      |> conn("/reports")
+      |> Authenticate.call(Authenticate.init(config: config))
+
+    assert response.status == 401
+    assert ["DPoP " <> challenge] = get_resp_header(response, "www-authenticate")
+    assert challenge =~ ~s(algs=")
+    assert challenge =~ "ES256"
+  end
+
+  test "a route cannot weaken the authorization-server-wide DPoP policy", %{config: config} do
+    config = %{config | dpop_bound_access_tokens_required: true}
+
+    assert_raise ArgumentError, ~r/route cannot disable :dpop_bound_access_tokens_required/, fn ->
+      :get
+      |> conn("/reports")
+      |> Authenticate.call(
+        Authenticate.init(
+          config: config,
+          dpop_bound_access_tokens_required: false
+        )
+      )
+    end
+  end
+
+  test "a DPoP-only resource uses DPoP plus algs on an insufficient-scope 403", %{
+    config: config
+  } do
+    start_supervised!({ReplayCache, single_node?: true})
+    config = %{config | dpop_bound_access_tokens_required: true}
+    key = DPoP.generate_key()
+    {_, public} = key |> JOSE.JWK.to_public() |> JOSE.JWK.to_map()
+    jkt = Attesto.DPoP.compute_jkt(public)
+    token = mint(config, scope: "openid", dpop_jkt: jkt)
+    proof = DPoP.proof(key, "GET", @issuer <> "/reports", access_token: token)
+
+    response =
+      :get
+      |> conn(@issuer <> "/reports")
+      |> put_req_header("authorization", "DPoP " <> token)
+      |> put_req_header("dpop", proof)
+      |> Authenticate.call(Authenticate.init(config: config))
+      |> RequireScopes.call(RequireScopes.init("admin"))
+
+    assert response.status == 403
+    assert ["DPoP " <> challenge] = get_resp_header(response, "www-authenticate")
+    assert challenge =~ ~s(error="insufficient_scope")
+    assert challenge =~ ~s(algs=")
+    assert challenge =~ "ES256"
+  end
+
+  test "ambient mTLS beside a DPoP-bound token requires an explicit route opt", %{config: config} do
+    start_supervised!({ReplayCache, single_node?: true})
+    key = DPoP.generate_key()
+    {_, public} = key |> JOSE.JWK.to_public() |> JOSE.JWK.to_map()
+    jkt = Attesto.DPoP.compute_jkt(public)
+    token = mint(config, scope: "openid", dpop_jkt: jkt)
+    der = self_signed_cert_der()
+
+    config = %{
+      config
+      | mtls_enabled: true,
+        cert_der: fn _conn -> der end,
+        trusted_proxies: [:loopback]
+    }
+
+    request = fn ->
+      proof = DPoP.proof(key, "GET", @issuer <> "/reports", access_token: token)
+
+      :get
+      |> conn(@issuer <> "/reports")
+      |> put_req_header("authorization", "DPoP " <> token)
+      |> put_req_header("dpop", proof)
+    end
+
+    refused = Authenticate.call(request.(), Authenticate.init(config: config))
+    assert refused.status == 401
+
+    accepted =
+      Authenticate.call(
+        request.(),
+        Authenticate.init(config: config, allow_ambient_mtls: true)
+      )
+
+    refute accepted.halted
+    assert accepted.assigns.attesto_claims["cnf"]["jkt"] == jkt
+  end
+
   test "parses access-token scopes with the resource-server whitespace policy", %{
     config: config
   } do

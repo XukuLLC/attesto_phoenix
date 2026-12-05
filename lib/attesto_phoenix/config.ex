@@ -39,8 +39,10 @@ defmodule AttestoPhoenix.Config do
       tokens to ML-DSA while ID tokens, JARM, logout tokens, and signed
       introspection remain on the general keystore.
     * `:post_quantum_signatures` - boolean (default `false`) explicitly
-      enabling RFC 9964 ML-DSA access-token verification in the derived
-      `Attesto.Config`. This does not widen FAPI client-signature policy.
+      enabling RFC 9964 ML-DSA access-token issuance and verification in the
+      derived `Attesto.Config`. Configuration preparation rejects a dedicated
+      ML-DSA access-token signer while this is false. This does not widen FAPI
+      client-signature policy.
     * `:vc_keystore` - the keystore used to sign issued Verifiable Credentials;
       defaults to `:keystore`. Configure a separate EC/ES256 keystore here to
       issue ES256-signed credentials (e.g. for HAIP) while ID tokens keep their
@@ -960,12 +962,17 @@ defmodule AttestoPhoenix.Config do
       republishes this server's token endpoint as its own, so a client that
       uses one key at both sends it an assertion this server would accept. A
       deployment whose clients still send an endpoint URL (older RFC 7523
-      clients, FAPI-CIBA test plans) can list it explicitly, for example
+      clients, FAPI-CIBA test plans) can list it explicitly as a temporary,
+      nonconforming compatibility mode, for example
       `fn config -> [config.issuer, AttestoPhoenix.Config.token_endpoint_url(config)] end`;
       only this server's issuer and its own token, PAR, and backchannel
       authentication endpoint URLs are accepted, and accepted non-issuer
       audiences emit
       `[:attesto_phoenix, :client_authentication, :legacy_assertion_audience]`.
+      RFC 10070 requires the issuer identifier as the sole audience for JWT
+      client authentication, so measure that event and remove every extra
+      audience after the remaining clients migrate. Endpoint-audience
+      compatibility is deprecated and will be removed in AttestoPhoenix 6.0.
       Assertions must carry a single scalar `aud` string; JSON arrays (including
       single-member arrays) are rejected.
     * `:client_auth_enforce_fapi_alg_policy` - enforce FAPI's algorithm and
@@ -1152,6 +1159,12 @@ defmodule AttestoPhoenix.Config do
       equivalent cleanup process.
     * `:authorization_code_ttl` - authorization-code lifetime, seconds. Default `60`.
     * `:dpop_enabled` - enable DPoP sender-constraint support. Default `true`.
+    * `:dpop_bound_access_tokens_required` - require every token-endpoint
+      access token to be DPoP-bound, regardless of the individual client
+      callback, and advertise that requirement in authorization-server
+      metadata. Default `false`. This is the explicit experimental opt-in from
+      `draft-emelia-oauth-as-metadata-dpop-required-00`; the draft can change.
+      Requires `:dpop_enabled`.
     * `:dpop_nonce_required` - require server-issued DPoP nonces. Default `false`.
     * `:mtls_enabled` - enable mTLS (RFC 8705) `cnf` binding. Default `false`.
     * `:mtls_endpoint_aliases` - RFC 8705 §5 endpoint-name-to-HTTPS-URL map for
@@ -1436,6 +1449,7 @@ defmodule AttestoPhoenix.Config do
   resolving to `nil` at request time.
   """
 
+  alias Attesto.Keystore.StaticAKP
   alias Attesto.Mdoc.Origin
   alias Attesto.RequestObject.Policy
   alias Attesto.ResourceIndicator
@@ -1646,6 +1660,7 @@ defmodule AttestoPhoenix.Config do
     interaction_max_entries: 8_192,
     par_max_record_bytes: 262_144,
     dpop_enabled: true,
+    dpop_bound_access_tokens_required: false,
     post_quantum_signatures: false,
     dpop_nonce_required: false,
     mtls_enabled: false,
@@ -1811,6 +1826,7 @@ defmodule AttestoPhoenix.Config do
           interaction_max_entries: pos_integer(),
           par_max_record_bytes: pos_integer(),
           dpop_enabled: boolean(),
+          dpop_bound_access_tokens_required: boolean(),
           post_quantum_signatures: boolean(),
           dpop_nonce_required: boolean(),
           mtls_enabled: boolean(),
@@ -3685,9 +3701,11 @@ defmodule AttestoPhoenix.Config do
   @doc """
   The `aud` values a `private_key_jwt` client assertion may carry (RFC 7523 §3).
 
-  Defaults to `[config.issuer]`. Endpoint URLs are accepted only when the
-  host lists them in `:client_assertion_audiences`; see the moduledoc for the
-  audience-injection attack they enable.
+  Defaults to `[config.issuer]`, which is the only RFC 10070-conforming value.
+  Endpoint URLs are accepted only when the host lists them in
+  `:client_assertion_audiences`; this deprecated compatibility mode is
+  nonconforming and enables the audience-injection attack described in the
+  moduledoc. It will be removed in AttestoPhoenix 6.0.
   """
   @spec client_assertion_audiences(t()) :: [String.t()]
   def client_assertion_audiences(%__MODULE__{} = config) do
@@ -5126,6 +5144,7 @@ defmodule AttestoPhoenix.Config do
     validate_wallet_attestation_challenge_store!(config.wallet_attestation_challenge_store)
     validate_key_attestation!(config)
     validate_credential_encryption!(config)
+    validate_post_quantum_access_token_policy!(config)
     validate_access_token_keystore!(config.access_token_keystore)
     validate_authorization_grant_id_claim!(config)
     validate_authorization_code_private_context!(config)
@@ -5866,6 +5885,7 @@ defmodule AttestoPhoenix.Config do
     :authorization_response_iss,
     :require_https,
     :dpop_enabled,
+    :dpop_bound_access_tokens_required,
     :post_quantum_signatures,
     :dpop_nonce_required,
     :mtls_enabled,
@@ -5922,6 +5942,12 @@ defmodule AttestoPhoenix.Config do
   end
 
   defp validate_dpop_nonce!(%__MODULE__{} = config) do
+    if config.dpop_bound_access_tokens_required and not config.dpop_enabled do
+      raise ArgumentError,
+            "AttestoPhoenix.Config: :dpop_bound_access_tokens_required cannot be true when " <>
+              ":dpop_enabled is false."
+    end
+
     if config.dpop_nonce_required and not config.dpop_enabled do
       raise ArgumentError,
             "AttestoPhoenix.Config: :dpop_nonce_required cannot be true when " <>
@@ -6687,6 +6713,52 @@ defmodule AttestoPhoenix.Config do
               "AttestoPhoenix.Config: :credential_encryption_keystore must be a module implementing Attesto.Keystore; " <>
                 "got #{inspect(other)}."
     end
+  end
+
+  # Mirror the core Attesto.Config invariant at the Phoenix configuration
+  # boundary. This executes when each static or dynamically selected tenant
+  # config is prepared, before endpoint work begins. External signers expose
+  # their public signing JWK here; their sign/2 callback is never invoked.
+  defp validate_post_quantum_access_token_policy!(%__MODULE__{post_quantum_signatures: true}), do: :ok
+
+  defp validate_post_quantum_access_token_policy!(%__MODULE__{post_quantum_signatures: false} = config) do
+    access_keystore = access_token_keystore(config)
+
+    cond do
+      access_keystore == StaticAKP ->
+        raise ArgumentError,
+              "AttestoPhoenix.Config: access-token keystore #{inspect(access_keystore)} signs with " <>
+                "post-quantum ML-DSA keys and requires :post_quantum_signatures to be true"
+
+      is_atom(access_keystore) and Attesto.Signer.external?(access_keystore) ->
+        validate_external_post_quantum_signer!(access_keystore)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_external_post_quantum_signer!(access_keystore) do
+    case discover_external_signing_alg(access_keystore) do
+      {:ok, alg} ->
+        if Attesto.SigningAlg.post_quantum_alg?(alg) do
+          raise ArgumentError,
+                "AttestoPhoenix.Config: access-token keystore #{inspect(access_keystore)} signs with " <>
+                  "#{alg} and requires :post_quantum_signatures to be true"
+        end
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp discover_external_signing_alg(access_keystore) do
+    jwk = Attesto.Signer.signing_jwk!(access_keystore)
+    {:ok, Attesto.SigningAlg.for_jwk(access_keystore, jwk, signing?: true)}
+  rescue
+    _error -> :unknown
+  catch
+    _kind, _reason -> :unknown
   end
 
   defp validate_access_token_keystore!(nil), do: :ok
