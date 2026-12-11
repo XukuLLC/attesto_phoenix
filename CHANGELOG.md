@@ -12,6 +12,9 @@ Requires `attesto >= 2.39.0 and < 3.0.0`.
 
 ### Security
 
+- Requires Phoenix 1.7.26 or 1.8.18 or later (was 1.7.25 or 1.8.17) for
+  EEF-CVE-2026-121807 (CVE-2026-121807, GHSA-mp48-9ff3-7rrv), excessive memory
+  use when decoding socket messages.
 - Hardened authorization-code PKCE verification in
   `AttestoPhoenix.AuthorizationServer.Token`: when
   `AttestoPhoenix.AuthorizationServer.RequestPolicy.require_pkce?/2` (or public
