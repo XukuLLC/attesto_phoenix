@@ -307,6 +307,17 @@ defmodule AttestoPhoenix.Controller.EndSessionController do
   # redirects the user agent here), so a browser (`Accept: text/html`) gets a
   # human-readable page and any other caller keeps the JSON body — mirroring the
   # authorization endpoint's direct-error handling.
+  @doc false
+  @spec render_validation_error(Plug.Conn.t(), Config.t() | nil, String.t()) :: Plug.Conn.t()
+  def render_validation_error(conn, config, description) do
+    body = error_body(description)
+
+    case config do
+      %Config{} -> render_error(conn, config, 400, body)
+      nil -> render_error_default(conn, 400, body)
+    end
+  end
+
   defp render_error(conn, config, status, body) do
     case config.render_end_session_error do
       nil ->

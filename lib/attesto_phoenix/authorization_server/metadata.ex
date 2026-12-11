@@ -132,17 +132,30 @@ defmodule AttestoPhoenix.AuthorizationServer.Metadata do
   @doc false
   @spec classical_keystore_signing_algs(module(), [String.t()]) :: [String.t()]
   def classical_keystore_signing_algs(keystore, fallback \\ []) when is_atom(keystore) and is_list(fallback) do
-    case JWS.current_signing_context(keystore).alg do
-      alg when is_binary(alg) -> Enum.reject([alg], &SigningAlg.post_quantum_alg?/1)
+    case current_signing_alg(keystore) do
+      {:ok, alg} ->
+        if SigningAlg.post_quantum_alg?(alg) do
+          raise ArgumentError,
+                "AttestoPhoenix.AuthorizationServer.Metadata: general :keystore #{inspect(keystore)} signs with " <>
+                  "post-quantum algorithm #{alg}; configure a post-quantum signer on :access_token_keystore instead"
+        else
+          [alg]
+        end
+
+      :error ->
+        fallback
     end
-    |> case do
-      [] -> fallback
-      algs -> algs
+  end
+
+  defp current_signing_alg(keystore) do
+    case JWS.current_signing_context(keystore).alg do
+      alg when is_binary(alg) -> {:ok, alg}
+      _other -> :error
     end
   rescue
-    _error -> fallback
+    _error -> :error
   catch
-    _kind, _reason -> fallback
+    _kind, _reason -> :error
   end
 
   defp signing_alg_values(metadata, config, opts) do

@@ -1,7 +1,7 @@
 # Post-quantum deployment (ML-DSA)
 
 `AttestoPhoenix` supports explicit opt-in RFC 9964 ML-DSA access-token issuance
-and verification on top of `attesto >= 2.37.0`, while keeping classical defaults
+and verification on top of `attesto >= 2.39.0`, while keeping classical defaults
 and client-facing artifacts unchanged unless explicitly configured.
 
 For key generation (`mix attesto.mldsa.generate`), runtime inventory
@@ -77,8 +77,8 @@ algorithms. Wait until every resource server has refreshed the JWKS.
 ### 2. Verify
 
 Enable `post_quantum_signatures: true` on the authorization server and resource
-servers once all verifiers run on OTP 29 + OpenSSL 3.5+ and have refreshed the
-overlapping JWKS:
+servers once all verifiers run on OTP 28.5 or later linked to OpenSSL 3.5 or
+later and have refreshed the overlapping JWKS:
 
 ```elixir
 config :my_app, AttestoPhoenix.Config,

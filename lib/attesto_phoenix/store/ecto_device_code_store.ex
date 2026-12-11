@@ -25,8 +25,9 @@ defmodule AttestoPhoenix.Store.EctoDeviceCodeStore do
 
   @behaviour Attesto.DeviceCodeStore
 
-  import Ecto.Query, only: [dynamic: 2]
+  import Ecto.Query, only: [dynamic: 2, from: 2]
 
+  alias AttestoPhoenix.Config
   alias AttestoPhoenix.Schema.DeviceCode
   alias AttestoPhoenix.Store.Ecto, as: StoreEcto
   alias AttestoPhoenix.Store.PendingDecision
@@ -112,6 +113,29 @@ defmodule AttestoPhoenix.Store.EctoDeviceCodeStore do
   @spec delete_unconsumed(Attesto.RevocationCriteria.criteria()) :: {:ok, non_neg_integer()}
   def delete_unconsumed(criteria) do
     PendingDecision.delete_unconsumed(DeviceCode, criteria)
+  end
+
+  @doc """
+  Count live (`status == :pending` and unexpired) device codes overall and for
+  `client_id` as of `now` (unix seconds).
+  """
+  @spec live_pending_counts(String.t(), integer()) :: {:ok, %{total: non_neg_integer(), client: non_neg_integer()}}
+  def live_pending_counts(client_id, now \\ System.system_time(:second))
+      when is_binary(client_id) and is_integer(now) do
+    now_dt = PendingDecision.to_datetime(now)
+
+    query =
+      from d in DeviceCode,
+        where: d.status == :pending and d.expires_at > ^now_dt,
+        select: {
+          count(d.id),
+          count(fragment("CASE WHEN ? = ? THEN 1 END", d.client_id, ^client_id))
+        }
+
+    {total, client} =
+      Config.ecto_repo!().one(query, prefix: Config.table_prefix(), log: false, telemetry_event: nil)
+
+    {:ok, %{total: total, client: client}}
   end
 
   # ----- internal -----

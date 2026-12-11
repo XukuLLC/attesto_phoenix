@@ -6,6 +6,121 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [5.4.0] - 2026-12-10
+
+Requires `attesto >= 2.39.0 and < 3.0.0`.
+
+### Security
+
+- Hardened authorization-code PKCE verification in
+  `AttestoPhoenix.AuthorizationServer.Token`: when
+  `AttestoPhoenix.AuthorizationServer.RequestPolicy.require_pkce?/2` (or public
+  `:none` client authentication) mandates PKCE for the client/profile,
+  redemption now fails closed with `invalid_grant` before claiming the code or
+  minting tokens if the configured `Attesto.CodeStore` returns a live code with
+  `code_challenge: nil` (or `""`). Also preserved explicit empty
+  `code_verifier` parameters so presenting `code_verifier` (including `""`) for
+  a code issued without a challenge is refused with `invalid_grant`
+  (RFC 9700 §4.8.2).
+- Filtered OpenID4VCI `credential_configuration_ids` at authorization-code
+  redemption through the same scope-binding filter used on refresh
+  (`refresh_credential_ids/3`). When `:authorize_scope` removes a scope at the
+  token endpoint, scope-derived credential configuration identifiers bound to
+  that scope are removed from both the minted access token and the echoed
+  `authorization_details` response member, while identifiers explicitly
+  authorized through `authorization_details` are preserved.
+- Closed the concurrent-revocation window on RFC 8628 device-code and OpenID
+  Connect CIBA token redemption across both ETS and Ecto stores. For an
+  approved polling grant that will issue a refresh token,
+  `AttestoPhoenix.AuthorizationServer.Token` now inserts the refresh family
+  before consuming the grant, revokes that family on any redemption or minting
+  failure, and refuses the token response with `invalid_grant` if a concurrent
+  `AttestoPhoenix.Revocation` call revoked the family before issuance finished.
+- Declared `plug_crypto >= 2.2.1 and < 3.0.0` as a direct dependency and
+  guarded `AttestoPhoenix.Interaction.pending/3` against non-binary view tokens
+  before calling `Plug.Crypto.decrypt/4`. Before `plug_crypto` 2.2.1, a
+  non-binary token (such as a list or map from a `?view[]=` or `?view[k]=`
+  query parameter) raised `FunctionClauseError` with the derived view-token key
+  in the stack trace (CVE-2026-105963). `Interaction.pending/3` now returns
+  `{:error, :invalid_resume}` for any non-binary token without invoking
+  `Plug.Crypto.decrypt/4`.
+- Raised the documented Erlang/OTP runtime floor and CI pins to OTP 27.3.4.21,
+  28.5.0.10, and 29.2 or later to address the December 2026 `public_key`,
+  `ssl`, and `inet_drv` advisories (CVE-2026-129343, CVE-2026-130425,
+  CVE-2026-123639, CVE-2026-128875, CVE-2026-133565).
+
+### Behavior change
+
+- Attesto controllers render `:invalid_parameter_encoding` refusals
+  from `AttestoPhoenix.DuplicateParameterGuard` (including empty or invalid
+  JSON bodies rejected by OTP's `JSON.decode/3` and malformed percent-encoding)
+  as each endpoint's HTTP 400 error response instead of raising
+  `Plug.BadRequestError`. Before: `validate_request!/2` raised
+  `Plug.BadRequestError` with `"request contains an ambiguous parameter"` for
+  `:invalid_parameter_encoding`, turning an empty JSON body into an unhandled
+  400 exception rather than an OAuth/registration error envelope. After: the
+  request is halted with HTTP 400 and the endpoint's error code
+  (`invalid_client_metadata` on dynamic client registration per RFC 7591
+  §3.2.2, `invalid_credential_request` on the credential and deferred
+  credential endpoints per OpenID4VCI 1.0 §8.3.1 and §9.3, and
+  `invalid_request` on other endpoints per RFC 6749 §5.2 and §4.1.2.1),
+  preserving content negotiation and host error-render hooks on the
+  authorization and end-session endpoints and reporting invalid encoding
+  rather than an ambiguous parameter.
+- `AttestoPhoenix.AuthorizationServer.DeviceAuthorization` now validates the
+  requested `scope` against the authorization endpoint's scope policy
+  (`ScopeAuthorization.authorize/4`, which checks `:scopes_supported` when no
+  custom `:authorize_scope` callback is set), caps the `scope` parameter at
+  8,192 bytes and 64 scope tokens (`invalid_scope`), and caps live pending
+  device grants per client (`:device_code_max_entries_per_client`, default
+  `64`) and overall (`:device_code_max_entries`, default `1_024`) across both
+  `Attesto.DeviceCodeStore.ETS` and `AttestoPhoenix.Store.EctoDeviceCodeStore`
+  (`503 temporarily_unavailable`). Before: device authorization accepted any
+  syntactically valid scope string of arbitrary length unless
+  `:default_resources_for` was configured, and stored unlimited live pending
+  device-code rows. After: unknown or oversized scopes are refused with
+  `400 invalid_scope` before storage, the policy-authorized scope is bound to
+  the device code, and requests over either live pending capacity cap fail
+  with `503 temporarily_unavailable`.
+- `AttestoPhoenix.DuplicateParameterGuard` refuses JSON request bodies that
+  OTP's `JSON.decode/3` rejects or leaves with trailing bytes, recording
+  `:invalid_parameter_encoding` instead of the no-duplicates marker. Before:
+  when `JSON.decode/3` failed, left unparsed input, or raised `ArgumentError`,
+  `reject_json_duplicates/1` returned `{:ok, %{format: :json}}`, leaving
+  duplicate-member enforcement on those bytes to the host's `Plug.Parsers`
+  decoder rejecting them. After: those fallback branches return
+  `{:error, :invalid_parameter_encoding}`, so Attesto's controllers reject the
+  request regardless of how lenient the host's `Plug.Parsers` JSON decoder is;
+  non-Attesto host routes remain unaffected because only Attesto's controllers
+  enforce the marker.
+- `AttestoPhoenix.Config.new/1` rejects a post-quantum general `:keystore`
+  (`Attesto.Keystore.StaticAKP` or an external `Attesto.Signer` whose signing
+  JWK uses an ML-DSA algorithm) regardless of `:post_quantum_signatures`,
+  raising `ArgumentError` and directing callers to `:access_token_keystore`.
+  Before: with `post_quantum_signatures: true`, a post-quantum general
+  `:keystore` was accepted at configuration time, discovery metadata fell back
+  to advertising `RS256` for client-facing signing algorithms while JARM signed
+  with ML-DSA, and ID-token minting raised at request time. After:
+  configuration preparation raises `ArgumentError` immediately, and discovery
+  metadata no longer falls back to `RS256` for a post-quantum general keystore.
+
+### Documentation
+
+- Updated `guides/post_quantum.md` to state that RFC 9964 ML-DSA verification
+  works on OTP 28.5 or later linked to OpenSSL 3.5 or later, rather than only
+  OTP 29.
+- Updated comments and documentation for introspection default caller
+  authorization, `EctoRefreshStore` consumed-parent retention until expiry,
+  non-revoking replay of consumed device codes and CIBA `auth_req_id` values,
+  and refresh rotation ordering relative to `:authorize_scope`, principal
+  callbacks, `:refresh_token_rotation_grace_seconds`, and `:refresh_completion`.
+- Documented how `dpop_bound_access_tokens_required: true` affects existing
+  unbound public-client refresh tokens: refreshing without a DPoP proof is
+  refused with `invalid_request`, and refreshing with a DPoP proof is refused
+  with `invalid_grant` because an unbound public-client token has no stored
+  `dpop_jkt` and is never bound to whichever key presents it; affected users
+  re-authorize.
+
 ## [5.3.0] - 2026-12-05
 
 Requires `attesto >= 2.37.0 and < 3.0.0`.
@@ -30,10 +145,13 @@ Requires `attesto >= 2.37.0 and < 3.0.0`.
   publication and rotation diagnostics also verify that the current signer is
   present. Operators should run `Attesto.Keystore.rotation_health/1` before
   upgrading, especially when verification keys come from remote services.
-- A client cannot simultaneously require DPoP-bound and mTLS-bound access
-  tokens, because Attesto issues one RFC `cnf` sender constraint per token; the
-  token endpoint returns a bounded `invalid_client` error for that contradictory
-  client policy instead of raising.
+- A client cannot have both DPoP-bound and mTLS-bound access tokens enforced
+  simultaneously, because Attesto issues one RFC `cnf` sender constraint per
+  token. Before 5.3.0, when both `client_requires_dpop?` and
+  `client_requires_mtls?` returned `true` for a client, the DPoP branch took
+  precedence and the mTLS policy was silently not enforced; the token endpoint
+  now returns a bounded `invalid_client` error
+  (`"client sender-constraint policy is contradictory"`).
 - Enabling the server-wide DPoP policy makes PKCE mandatory, requires DPoP on
   refresh requests that present existing unbound confidential-client refresh
   tokens, and binds the resulting access token to the presented proof. An

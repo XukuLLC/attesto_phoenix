@@ -411,8 +411,11 @@ defmodule AttestoPhoenix.Interaction do
   `:subject` with the subject in the host session.
 
   Invalid, expired, consumed or wrong-browser handles and request rebuild
-  failures return `{:error, :invalid_resume}`. Requires `conn.secret_key_base`;
-  raises `ArgumentError` naming that value when it is missing.
+  failures return `{:error, :invalid_resume}`. A token that is not a binary,
+  such as the list or map a `view[]=` or `view[k]=` query parameter produces,
+  returns the same error and is never passed to a decrypt call. Requires
+  `conn.secret_key_base`; raises `ArgumentError` naming that value when it is
+  missing.
   """
   @spec pending(Plug.Conn.t(), term(), keyword()) :: {:ok, map()} | {:error, :invalid_resume}
   def pending(%Plug.Conn{} = conn, token, opts \\ []) when is_list(opts) do
@@ -421,7 +424,7 @@ defmodule AttestoPhoenix.Interaction do
     subject_check = pending_subject_check!(opts)
 
     Config.with_request_config(config, fn ->
-      with {:ok, resume_id} <- Plug.Crypto.decrypt(secret, @view_salt, token, max_age: config.interaction_ttl),
+      with {:ok, resume_id} <- decrypt_view_token(secret, token, config.interaction_ttl),
            true <- valid_resume_id?(resume_id),
            {:ok, store} <- store(config),
            {:ok, binding} <- browser_binding(config, conn),
@@ -440,6 +443,14 @@ defmodule AttestoPhoenix.Interaction do
       end
     end)
   end
+
+  # A query parameter written as `view[]=x` or `view[k]=x` arrives as a list
+  # or a map. Only a binary is passed to the decrypt call; any other term gets
+  # the result an undecryptable token gets.
+  defp decrypt_view_token(secret, token, max_age) when is_binary(token),
+    do: Plug.Crypto.decrypt(secret, @view_salt, token, max_age: max_age)
+
+  defp decrypt_view_token(_secret, _token, _max_age), do: {:error, :invalid}
 
   # A present `:subject` is always checked, whatever its value, so a caller
   # that passes a signed-out session's `nil` is refused. A misspelled key

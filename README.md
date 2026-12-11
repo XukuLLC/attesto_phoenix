@@ -183,7 +183,7 @@ def deps do
 end
 ```
 
-Requires `attesto >= 2.37.0 and < 3.0.0`.
+Requires `attesto >= 2.39.0 and < 3.0.0`.
 
 For `prompt=login`, the authentication callback must return `auth_time` at or
 later than `auth_opts.parked_at` on an interaction resume. Fresh requests allow
@@ -674,7 +674,13 @@ Enabling it also makes PKCE mandatory for authorization-code clients. Existing
 unbound confidential-client refresh tokens remain redeemable only when the
 refresh request supplies a valid DPoP proof; the newly issued access token is
 bound to that proof. Public-client refresh-token families that were already
-bound to a DPoP key retain their existing key-binding checks.
+bound to a DPoP key retain their existing key-binding checks. Existing unbound
+public-client refresh tokens cannot be refreshed once this policy is enabled:
+a refresh request without a DPoP proof is refused with `invalid_request` (DPoP
+proof missing), and a refresh request with a DPoP proof is refused with
+`invalid_grant` because the stored token has no `dpop_jkt` and an unbound
+public-client refresh token is never bound to whichever key presents it;
+affected users re-authorize.
 
 Do not combine the server-wide DPoP requirement with a per-client mTLS-bound
 token requirement: a token carries one sender constraint, so the token endpoint
@@ -2006,6 +2012,13 @@ Dynamic registration accepts the corresponding
 `backchannel_endpoint_login_hint_token_types` array and carries it to the host
 store.
 
+Replaying an already-consumed `auth_req_id` at the token endpoint fails with
+`invalid_grant` and revokes nothing from the first redemption (OpenID Connect
+CIBA Core 1.0 defines no counterpart to RFC 6749 §4.1.2's authorization-code
+replay revocation). The presenter still passes client authentication and any
+bound DPoP proof key check, and refresh-token rotation reuse detection still
+protects any issued refresh family.
+
 ### Device Authorization Grant (RFC 8628)
 
 For **sign-in on input-constrained devices** — a smart TV, a CLI, an IoT box with
@@ -2028,6 +2041,13 @@ ask users to reject requests they did not initiate. Codes, QR images, CIBA
 binding messages, and DPoP alone do not establish that two devices belong to
 the same user. Apply these policies in the host's initiation and approval
 callbacks, and revoke grants and derived tokens when abuse is detected.
+
+Replaying an already-consumed `device_code` at the token endpoint fails with
+`invalid_grant` and revokes nothing from the first redemption (RFC 8628 defines
+no counterpart to RFC 6749 §4.1.2's authorization-code replay revocation). The
+presenter still passes client authentication and any bound DPoP proof key check,
+and refresh-token rotation reuse detection still protects any issued refresh
+family.
 
 ### Logout and session management
 

@@ -2721,6 +2721,60 @@ defmodule AttestoPhoenix.Controller.AuthorizeControllerTest do
       assert {:ok, %{resume_id: ^id}} = Interaction.pending(conn, token, subject: "user-42")
     end
 
+    test "consent view refuses a list or map view token before any decrypt call" do
+      decision_config()
+      id = park_for_decision()
+      conn = Map.put(decision_conn(), :secret_key_base, String.duplicate("view-secret", 8))
+      token = Interaction.view_token(conn, id)
+
+      # `?view[]=x` and `?view[k]=x` reach a host controller as a list and a map.
+      for untyped <- [[token], ["x"], [], %{"k" => token}, %{}] do
+        assert {{:error, :invalid_resume}, []} = pending_with_decrypted_tokens(conn, untyped)
+      end
+
+      # The same trace reports the decrypt call a binary token makes, so the
+      # empty lists above come from the type check and not from the trace.
+      assert {{:error, :invalid_resume}, ["x"]} = pending_with_decrypted_tokens(conn, "x")
+      assert {{:ok, %{resume_id: ^id}}, [^token]} = pending_with_decrypted_tokens(conn, token)
+    end
+
+    # Runs `Interaction.pending/2` in a traced process. Returns its result and
+    # the token argument of every `Plug.Crypto.decrypt/4` call it made.
+    defp pending_with_decrypted_tokens(conn, token) do
+      Code.ensure_loaded!(Plug.Crypto)
+      trace = :trace.session_create(:interaction_view_token, self(), [])
+
+      try do
+        assert :trace.function(trace, {Plug.Crypto, :decrypt, 4}, true, [:global]) == 1
+
+        task =
+          Task.async(fn ->
+            receive do
+              :run -> Interaction.pending(conn, token)
+            end
+          end)
+
+        assert :trace.process(trace, task.pid, true, [:call]) == 1
+        send(task.pid, :run)
+        result = Task.await(task)
+
+        delivered = :trace.delivered(trace, :all)
+        assert_receive {:trace_delivered, :all, ^delivered}
+        {result, decrypted_tokens(task.pid, [])}
+      after
+        :trace.session_destroy(trace)
+      end
+    end
+
+    defp decrypted_tokens(pid, tokens) do
+      receive do
+        {:trace, ^pid, :call, {Plug.Crypto, :decrypt, [_key_base, _salt, token, _opts]}} ->
+          decrypted_tokens(pid, [token | tokens])
+      after
+        0 -> Enum.reverse(tokens)
+      end
+    end
+
     test "consent handles require the endpoint secret key base" do
       decision_config()
       id = park_for_decision()

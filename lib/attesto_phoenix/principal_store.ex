@@ -61,11 +61,34 @@ defmodule AttestoPhoenix.PrincipalStore do
   @callback principal_kinds() :: [Attesto.PrincipalKind.t(), ...]
 
   @doc """
-  Build the principal map passed to `Attesto.Token.mint/3` for an
-  authorization-code, `client_credentials`, or ID-JAG grant. Receives the resolved
-  client, the subject identifier, and the granted scope. The returned map
-  carries at least `:sub` and any host-owned claims. An ID-JAG principal lookup
-  can return `{:error, :access_denied}` to deny the grant.
+  Build the principal map passed to `Attesto.Token.mint/3`.
+
+  This callback is the principal source for every grant that mints a fresh
+  principal:
+
+    * `authorization_code` (RFC 6749 §4.1)
+    * `client_credentials` (RFC 6749 §4.4)
+    * `refresh_token` when `:build_refresh_principal` is not configured
+      (RFC 6749 §6)
+    * device authorization (`urn:ietf:params:oauth:grant-type:device_code`,
+      RFC 8628)
+    * CIBA (`urn:openid:params:grant-type:ciba`, OpenID Connect CIBA Core 1.0)
+    * pre-authorized code
+      (`urn:ietf:params:oauth:grant-type:pre-authorized_code`, OpenID4VCI 1.0)
+    * ID-JAG (`urn:ietf:params:oauth:grant-type:jwt-bearer`,
+      `draft-ietf-oauth-identity-assertion-authz-grant-06`)
+
+  Receives the resolved client, the subject identifier, and the granted scope.
+  The returned map carries at least `:sub` and any host-owned claims.
+
+  This callback is where a host refuses a disabled, locked, or deleted subject
+  on non-interactive grants by returning `{:error, :access_denied}`. On ID-JAG,
+  `{:error, :access_denied}` renders as `access_denied`. On the other grants, a
+  refusal fails closed and renders as `invalid_request` with description
+  `"unable to issue token"`. For `refresh_token` grants, implement
+  `build_refresh_principal/2` to revoke the refresh family and return
+  `invalid_grant`, and call `AttestoPhoenix.Revocation.revoke_subject/2` when
+  disabling or removing a subject.
 
   The returned `:sub` MUST be namespaced with the matching
   `Attesto.PrincipalKind` `sub_prefix` - `Attesto.Token` rejects an unprefixed
@@ -119,10 +142,13 @@ defmodule AttestoPhoenix.PrincipalStore do
   atomic `jti` replay claim follows this callback because the replay-store seam
   has no non-consuming reservation operation. A validly signed replay can
   therefore reach this callback before rejection, so callbacks with side
-  effects must be idempotent. The host maps the asserted external identity - typically
-  `claims["sub"]` (unique when scoped with `claims["iss"]`) and/or
-  `claims["email"]` - to the local subject the issued token is minted for, the
-  same subject string `build_principal/3` then receives.
+  effects must be idempotent. The host maps the asserted external identity to
+  the local subject the issued token is minted for, the same subject string
+  `build_principal/3` then receives. Prefer `claims["sub"]` scoped with
+  `claims["iss"]`. Map `claims["email"]` only within the recipient tenant,
+  comparing the full address case-insensitively, and only when the assertion
+  issuer is trusted under the issuer trust policy to assert a verified email
+  address or verified domain (see `guides/identity_assertion_grant.md`).
 
   Returns `{:ok, subject}` (or a bare `subject` string) to authorize, or
   `{:error, reason}` (or any non-subject value) to deny - a deny becomes

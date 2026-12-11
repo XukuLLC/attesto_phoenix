@@ -423,8 +423,8 @@ defmodule AttestoPhoenix.Telemetry do
   end
 
   @doc false
-  @spec emit_request_validation_refusal(Plug.Conn.t(), module(), term()) :: :ok
-  def emit_request_validation_refusal(%Plug.Conn{} = conn, controller, raw_reason) do
+  @spec emit_request_validation_refusal(Plug.Conn.t(), module(), term(), String.t()) :: :ok
+  def emit_request_validation_refusal(%Plug.Conn{} = conn, controller, raw_reason, error \\ "invalid_request") do
     case endpoint_for_controller(controller) do
       nil ->
         :ok
@@ -441,7 +441,7 @@ defmodule AttestoPhoenix.Telemetry do
           normalize_start_metadata(endpoint, start_meta)
         )
 
-        emit_validation_terminal(endpoint, context, reason, now)
+        emit_validation_terminal(endpoint, context, reason, error, now)
     end
   end
 
@@ -538,7 +538,7 @@ defmodule AttestoPhoenix.Telemetry do
 
   defp normalize_start_metadata(:authorization, _meta), do: %{}
 
-  defp emit_validation_terminal(endpoint, context, :missing_body_analysis, now) do
+  defp emit_validation_terminal(endpoint, context, :missing_body_analysis, _error, now) do
     :telemetry.execute(
       [:attesto_phoenix, endpoint, :exception],
       %{duration: 0, monotonic_time: now},
@@ -553,11 +553,11 @@ defmodule AttestoPhoenix.Telemetry do
     )
   end
 
-  defp emit_validation_terminal(endpoint, context, reason, now) do
+  defp emit_validation_terminal(endpoint, context, reason, error, now) do
     metadata =
       normalize_stop_metadata(endpoint, context, %{
         outcome: :error,
-        error: "invalid_request",
+        error: error,
         reason: reason,
         status: 400
       })

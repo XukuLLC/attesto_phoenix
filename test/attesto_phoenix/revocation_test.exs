@@ -9,9 +9,12 @@ defmodule AttestoPhoenix.RevocationTest do
 
   alias Attesto.PreAuthorizedCodeStore.ETS
   alias AttestoPhoenix.AuthorizationServer.Token
+  alias AttestoPhoenix.AuthorizationServer.Token.Request
   alias AttestoPhoenix.Config
+  alias AttestoPhoenix.OAuthError
   alias AttestoPhoenix.Revocation
   alias AttestoPhoenix.Schema.RefreshFamilyRevocation
+  alias AttestoPhoenix.Schema.RefreshToken, as: RefreshTokenSchema
   alias AttestoPhoenix.Store.EctoCIBAStore
   alias AttestoPhoenix.Store.EctoCodeStore
   alias AttestoPhoenix.Store.EctoDeviceCodeStore
@@ -20,12 +23,27 @@ defmodule AttestoPhoenix.RevocationTest do
 
   @moduletag :ecto
 
+  @signing_pem JOSE.JWK.generate_key({:rsa, 2048}) |> JOSE.JWK.to_pem() |> elem(1)
+
   defmodule Keystore do
     @moduledoc false
     @behaviour Attesto.Keystore
 
     @impl true
     def signing_pem, do: "revocation-test"
+
+    @impl true
+    def verification_pems, do: [signing_pem()]
+  end
+
+  defmodule SigningKeystore do
+    @moduledoc false
+    @behaviour Attesto.Keystore
+
+    @impl true
+    def signing_pem do
+      :persistent_term.get({__MODULE__, :signing_pem})
+    end
 
     @impl true
     def verification_pems, do: [signing_pem()]
@@ -396,6 +414,157 @@ defmodule AttestoPhoenix.RevocationTest do
       assert :error = EctoDeviceCodeStore.consume("dc-sid1", %{now: now})
       assert {:ok, _} = EctoDeviceCodeStore.consume("dc-sid2", %{now: now})
       assert :error = EctoCIBAStore.consume("ciba-sid1", %{now: now})
+    end
+
+    test "concurrent revocation during Ecto device-code redemption leaves no live refresh family" do
+      :persistent_term.put({SigningKeystore, :signing_pem}, @signing_pem)
+      kind = Attesto.PrincipalKind.new("client", "oc_", required_claims: [{"client_id", :non_empty_string}])
+      parent = self()
+      cfg_ref = :erlang.make_ref()
+
+      cfg =
+        config(
+          keystore: SigningKeystore,
+          principal_kinds: [kind],
+          device_code_store: EctoDeviceCodeStore,
+          device_authorization: [enabled: true, poll_interval_seconds: 0],
+          client_public?: fn c -> Map.get(c, :public?, false) end,
+          client_id: fn c -> Map.get(c, :id) end,
+          authorize_scope: fn _client, requested -> {:ok, requested} end,
+          issue_refresh_token?: fn _client, _scope -> true end,
+          build_principal: fn client, subject, scope ->
+            if live_cfg = Process.delete({:ecto_revoke_cfg, cfg_ref}) do
+              send(parent, {:revoked, Revocation.revoke_subject(live_cfg, "usr_device_race")})
+            end
+
+            %{
+              kind: "client",
+              sub: "oc_" <> to_string(subject),
+              scopes: scope,
+              claims: %{"client_id" => Map.get(client, :id)}
+            }
+          end
+        )
+
+      {:ok, issued} =
+        Config.with_request_config(cfg, fn ->
+          Attesto.DeviceCode.issue(EctoDeviceCodeStore, %{client_id: "client_device", scope: ["read"]})
+        end)
+
+      :ok =
+        Config.with_request_config(cfg, fn ->
+          Attesto.DeviceCode.approve(EctoDeviceCodeStore, issued.user_code, %{
+            subject: "usr_device_race",
+            scope: ["read"]
+          })
+        end)
+
+      Process.put({:ecto_revoke_cfg, cfg_ref}, cfg)
+
+      req =
+        struct!(Request,
+          config: cfg,
+          client: %{id: "client_device", public?: false},
+          client_auth_method: :client_secret_basic,
+          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+          params: %{"device_code" => issued.device_code},
+          sender_constraint_input: %{
+            dpop_proof: nil,
+            mtls_cert_der: nil,
+            http_uri: "https://issuer.example/oauth/token",
+            http_method: "POST"
+          },
+          client_ip: "203.0.113.7",
+          request_client_id: "client_device"
+        )
+
+      assert {:error, %OAuthError{error: :invalid_grant}, _events} = Token.issue(cfg, req)
+      assert_received {:revoked, {:ok, %{refresh_families: 1}}}
+
+      remaining =
+        RefreshTokenSchema
+        |> TestRepo.all()
+        |> Enum.filter(&(&1.subject == "usr_device_race"))
+
+      assert remaining == []
+    end
+
+    test "concurrent revocation during Ecto CIBA redemption leaves no live refresh family" do
+      :persistent_term.put({SigningKeystore, :signing_pem}, @signing_pem)
+      kind = Attesto.PrincipalKind.new("client", "oc_", required_claims: [{"client_id", :non_empty_string}])
+      parent = self()
+      cfg_ref = :erlang.make_ref()
+
+      cfg =
+        config(
+          keystore: SigningKeystore,
+          principal_kinds: [kind],
+          ciba_store: EctoCIBAStore,
+          ciba: [enabled: true, interval_seconds: 0],
+          authenticate_ciba_user: fn _req -> {:ok, "usr_ciba_race"} end,
+          client_public?: fn c -> Map.get(c, :public?, false) end,
+          client_id: fn c -> Map.get(c, :id) end,
+          authorize_scope: fn _client, requested -> {:ok, requested} end,
+          issue_refresh_token?: fn _client, _scope -> true end,
+          build_principal: fn client, subject, scope ->
+            if live_cfg = Process.delete({:ecto_revoke_cfg, cfg_ref}) do
+              send(parent, {:revoked, Revocation.revoke_subject(live_cfg, "usr_ciba_race")})
+            end
+
+            %{
+              kind: "client",
+              sub: "oc_" <> to_string(subject),
+              scopes: scope,
+              claims: %{"client_id" => Map.get(client, :id)}
+            }
+          end
+        )
+
+      ciba_req = %Attesto.CIBA.Request{
+        client_id: "client_ciba",
+        delivery_mode: :poll,
+        hint: {:login_hint, "alice@example.com"},
+        scope: ["openid"]
+      }
+
+      {:ok, issued} =
+        Config.with_request_config(cfg, fn ->
+          Attesto.CIBA.issue(EctoCIBAStore, ciba_req, %{subject: "usr_ciba_race"})
+        end)
+
+      {:ok, _} =
+        Config.with_request_config(cfg, fn ->
+          Attesto.CIBA.approve(EctoCIBAStore, issued.auth_req_id, %{subject: "usr_ciba_race", scope: ["openid"]})
+        end)
+
+      Process.put({:ecto_revoke_cfg, cfg_ref}, cfg)
+
+      req =
+        struct!(Request,
+          config: cfg,
+          client: %{id: "client_ciba", public?: false},
+          client_auth_method: :client_secret_basic,
+          grant_type: "urn:openid:params:grant-type:ciba",
+          params: %{"auth_req_id" => issued.auth_req_id},
+          sender_constraint_input: %{
+            dpop_proof: nil,
+            mtls_cert_der: nil,
+            http_uri: "https://issuer.example/oauth/token",
+            http_method: "POST"
+          },
+          client_ip: "203.0.113.7",
+          request_client_id: "client_ciba"
+        )
+
+      assert {:error, %OAuthError{error: :invalid_grant}, _events} = Token.issue(cfg, req)
+      assert_received {:revoked, {:ok, %{refresh_families: 1}}}
+
+      remaining =
+        RefreshTokenSchema
+        |> TestRepo.all()
+        |> Enum.filter(&(&1.subject == "usr_ciba_race"))
+
+      assert remaining == []
     end
   end
 end

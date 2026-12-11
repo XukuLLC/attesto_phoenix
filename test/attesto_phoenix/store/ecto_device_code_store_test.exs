@@ -15,6 +15,9 @@ defmodule AttestoPhoenix.Store.EctoDeviceCodeStoreTest do
 
   alias Attesto.DeviceCode
   alias Attesto.DeviceCode.Grant
+  alias AttestoPhoenix.AuthorizationServer.DeviceAuthorization
+  alias AttestoPhoenix.AuthorizationServer.DeviceAuthorization.Request
+  alias AttestoPhoenix.{Config, OAuthError}
   alias AttestoPhoenix.Store.EctoDeviceCodeStore, as: Store
 
   @moduletag :ecto
@@ -309,5 +312,61 @@ defmodule AttestoPhoenix.Store.EctoDeviceCodeStoreTest do
       end)
 
     refute log =~ r.user_code
+  end
+
+  test "live_pending_counts/2 counts only unexpired pending rows overall and per client" do
+    now = System.system_time(:second)
+    _live_c1 = put(%{data: %{client_id: "cli-1", scope: ["read"], resource: [], dpop_jkt: nil}, expires_at: now + 600})
+    _live_c2 = put(%{data: %{client_id: "cli-2", scope: ["read"], resource: [], dpop_jkt: nil}, expires_at: now + 600})
+    _expired = put(%{data: %{client_id: "cli-1", scope: ["read"], resource: [], dpop_jkt: nil}, expires_at: now - 10})
+    approved = put(%{data: %{client_id: "cli-1", scope: ["read"], resource: [], dpop_jkt: nil}, expires_at: now + 600})
+
+    {:ok, _} = Store.approve(approved.user_code, %{subject: "usr_1", granted_scope: ["read"]}, %{now: now})
+
+    assert {:ok, %{total: 2, client: 1}} = Store.live_pending_counts("cli-1", now)
+    assert {:ok, %{total: 2, client: 1}} = Store.live_pending_counts("cli-2", now)
+    assert {:ok, %{total: 2, client: 0}} = Store.live_pending_counts("cli-3", now)
+  end
+
+  test "DeviceAuthorization enforces per-client and overall pending caps on EctoDeviceCodeStore" do
+    cfg =
+      Config.new(
+        issuer: "https://issuer.example",
+        audience: "https://api.example.com",
+        keystore: __MODULE__,
+        repo: TestRepo,
+        load_client: fn _ -> {:error, :not_found} end,
+        verify_client_secret: fn _, _ -> false end,
+        load_principal: fn _ -> {:error, :not_found} end,
+        client_id: fn c -> Map.get(c, :id) end,
+        scopes_supported: ["read"],
+        device_code_store: Store,
+        device_authorization: [enabled: true],
+        device_code_max_entries: 2,
+        device_code_max_entries_per_client: 1
+      )
+
+    req = fn id ->
+      %Request{
+        client: %{id: id},
+        client_auth_method: :client_secret_basic,
+        params: %{"scope" => "read"},
+        dpop_input: %{}
+      }
+    end
+
+    assert {:ok, _} = DeviceAuthorization.request(cfg, req.("cli-a"))
+
+    capture_log(fn ->
+      assert {:error, %OAuthError{error: :temporarily_unavailable, status: 503}} =
+               DeviceAuthorization.request(cfg, req.("cli-a"))
+    end)
+
+    assert {:ok, _} = DeviceAuthorization.request(cfg, req.("cli-b"))
+
+    capture_log(fn ->
+      assert {:error, %OAuthError{error: :temporarily_unavailable, status: 503}} =
+               DeviceAuthorization.request(cfg, req.("cli-c"))
+    end)
   end
 end

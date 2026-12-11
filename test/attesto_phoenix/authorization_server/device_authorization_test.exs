@@ -36,6 +36,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorizationTest do
       verify_client_secret: fn _client, _given -> false end,
       load_principal: fn _ -> {:error, :not_found} end,
       client_id: fn client -> Map.get(client, :id) end,
+      scopes_supported: ["read", "write"],
       device_code_store: Store,
       device_authorization: [enabled: true, code_ttl_seconds: 600, poll_interval_seconds: 5]
     ]
@@ -171,7 +172,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorizationTest do
       )
     end
 
-    test "binds the default chosen from the policy's scope while the requested scope stays bound" do
+    test "binds the default resource and authorized scope from the scope policy" do
       test_pid = self()
 
       config =
@@ -184,7 +185,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorizationTest do
       assert {:ok, view} = DeviceCode.lookup(Store, response.user_code)
 
       assert view.resource == [@default_resource]
-      assert view.scope == []
+      assert view.scope == ["reports"]
       assert_received {:scope_policy, []}
       assert_received {:default_resources_for, %{id: "cli-1"}, ["reports"]}
     end
@@ -217,7 +218,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorizationTest do
       end
     end
 
-    test "an explicit resource wins and neither the policy nor the callback runs here" do
+    test "an explicit resource wins and the default-resource callback does not run here" do
       test_pid = self()
 
       config =
@@ -230,7 +231,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorizationTest do
       assert {:ok, response} = DeviceAuthorization.request(config, request(%{id: "cli-1"}, params))
       assert {:ok, %{resource: [@default_resource]}} = DeviceCode.lookup(Store, response.user_code)
       refute_received :default_resources_for
-      refute_received {:scope_policy, _}
+      assert_received {:scope_policy, ["read"]}
     end
 
     test "a scope refusal while choosing the default is invalid_scope" do
@@ -245,7 +246,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorizationTest do
       assert :ets.info(Store, :size) == 0
     end
 
-    test "without the callback the scope policy does not run and no resource is bound" do
+    test "without the callback the scope policy still runs and no resource is bound" do
       test_pid = self()
 
       config =
@@ -258,7 +259,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorizationTest do
 
       assert {:ok, response} = DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
       assert {:ok, %{resource: []}} = DeviceCode.lookup(Store, response.user_code)
-      refute_received {:scope_policy, _}
+      assert_received {:scope_policy, ["read"]}
     end
   end
 
@@ -281,5 +282,139 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorizationTest do
     refute "urn:ietf:params:oauth:grant-type:device_code" in Config.grant_types_supported(
              config(device_authorization: [enabled: false])
            )
+  end
+
+  describe "scope catalog and size bounds" do
+    test "refuses scopes not in scopes_supported when no custom authorize_scope is configured" do
+      config = config(scopes_supported: ["read"])
+
+      assert {:error, %OAuthError{error: :invalid_scope, status: 400}} =
+               DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read write"}))
+
+      assert :ets.info(Store, :size) == 0
+
+      assert {:ok, _response} =
+               DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+    end
+
+    test "with default empty scopes_supported and no authorize_scope, refuses uncatalogued scopes" do
+      config = config(scopes_supported: [])
+
+      assert {:error, %OAuthError{error: :invalid_scope, status: 400}} =
+               DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+
+      assert :ets.info(Store, :size) == 0
+
+      assert {:ok, _response} =
+               DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "openid"}))
+    end
+
+    test "refuses a scope parameter exceeding the byte length cap before storing anything" do
+      long_token = String.duplicate("a", 8_193)
+      config = config(authorize_scope: fn _client, requested -> {:ok, requested} end)
+
+      assert {:error, %OAuthError{error: :invalid_scope, status: 400}} =
+               DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => long_token}))
+
+      assert :ets.info(Store, :size) == 0
+    end
+
+    test "refuses a scope parameter exceeding the token count cap before storing anything" do
+      too_many = Enum.map_join(1..65, " ", &"s#{&1}")
+      config = config(authorize_scope: fn _client, requested -> {:ok, requested} end)
+
+      assert {:error, %OAuthError{error: :invalid_scope, status: 400}} =
+               DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => too_many}))
+
+      assert :ets.info(Store, :size) == 0
+
+      at_limit = Enum.map_join(1..64, " ", &"s#{&1}")
+
+      assert {:ok, response} =
+               DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => at_limit}))
+
+      assert {:ok, view} = DeviceCode.lookup(Store, response.user_code)
+      assert length(view.scope) == 64
+    end
+  end
+
+  describe "live pending device grant capacity caps" do
+    test "rejects invalid capacity limits in Config.new/1" do
+      for key <- [:device_code_max_entries, :device_code_max_entries_per_client],
+          bad <- [0, -1, "10", nil] do
+        assert_raise ArgumentError, ~r/#{key} must be a positive integer/, fn ->
+          config([{key, bad}])
+        end
+      end
+    end
+
+    test "enforces per-client live pending cap with 503 temporarily_unavailable and frees slots once decided or expired" do
+      config =
+        config(
+          scopes_supported: ["read"],
+          device_code_max_entries: 10,
+          device_code_max_entries_per_client: 2
+        )
+
+      assert {:ok, first} = DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+      assert {:ok, _second} = DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, %OAuthError{error: :temporarily_unavailable, status: 503}} =
+                 DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+      end)
+
+      # Another client is unaffected by cli-1's per-client cap.
+      assert {:ok, _other} = DeviceAuthorization.request(config, request(%{id: "cli-2"}, %{"scope" => "read"}))
+
+      # Approving a pending grant frees its pending slot for cli-1.
+      assert :ok = DeviceCode.approve(Store, first.user_code, %{subject: "user-1", scope: ["read"]})
+      assert {:ok, _third} = DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+    end
+
+    test "enforces overall live pending cap across clients with 503 temporarily_unavailable" do
+      config =
+        config(
+          scopes_supported: ["read"],
+          device_code_max_entries: 2,
+          device_code_max_entries_per_client: 2
+        )
+
+      assert {:ok, first} = DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+      assert {:ok, _second} = DeviceAuthorization.request(config, request(%{id: "cli-2"}, %{"scope" => "read"}))
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, %OAuthError{error: :temporarily_unavailable, status: 503}} =
+                 DeviceAuthorization.request(config, request(%{id: "cli-3"}, %{"scope" => "read"}))
+      end)
+
+      # Denying a pending grant frees an overall slot.
+      assert :ok = DeviceCode.deny(Store, first.user_code)
+      assert {:ok, _third} = DeviceAuthorization.request(config, request(%{id: "cli-3"}, %{"scope" => "read"}))
+    end
+
+    test "expired pending device grants do not count toward the live pending cap" do
+      past = System.system_time(:second) - 10
+
+      :ok =
+        Store.put(%{
+          device_code_hash: "expired-hash",
+          user_code: "BCDFGHJK",
+          data: %{client_id: "cli-1", scope: ["read"], resource: [], dpop_jkt: nil},
+          status: :pending,
+          subject: nil,
+          expires_at: past,
+          last_polled_at: nil
+        })
+
+      config =
+        config(
+          scopes_supported: ["read"],
+          device_code_max_entries: 1,
+          device_code_max_entries_per_client: 1
+        )
+
+      assert {:ok, _response} = DeviceAuthorization.request(config, request(%{id: "cli-1"}, %{"scope" => "read"}))
+    end
   end
 end

@@ -382,17 +382,18 @@ defmodule AttestoPhoenix.DuplicateParameterGuard do
       {_decoded, nil, ""} ->
         {:ok, %{format: :json}}
 
-      # Leave ordinary JSON syntax errors to the configured Plug decoder. This
-      # reader is responsible only for ambiguity, and a host may use a decoder
-      # with options that differ from Elixir's built-in JSON module.
+      # Fail closed when OTP's JSON decoder rejects the body or leaves trailing
+      # bytes. Returning an error marker keeps duplicate checking independent
+      # of the host's Plug.Parsers decoder; only Attesto's controllers enforce
+      # the marker.
       {:error, _reason} ->
-        {:ok, %{format: :json}}
+        {:error, :invalid_parameter_encoding}
 
       _other ->
-        {:ok, %{format: :json}}
+        {:error, :invalid_parameter_encoding}
     end
   rescue
-    ArgumentError -> {:ok, %{format: :json}}
+    ArgumentError -> {:error, :invalid_parameter_encoding}
   end
 
   defp inspect_json_object_member(key, value, {keys, duplicates}) do

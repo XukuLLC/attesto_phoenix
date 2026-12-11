@@ -33,7 +33,9 @@ defmodule AttestoPhoenix.Config do
     * `:keystore` - module implementing `Attesto.Keystore` providing the
       signing key and the verification keys published via JWKS. Use a static
       keystore or a host KMS/HSM/Vault-backed implementation; per-key `alg`
-      metadata is supported by the core keystore behaviour.
+      metadata is supported by the core keystore behaviour. Must sign with a
+      classical algorithm; configure a post-quantum signer on
+      `:access_token_keystore` instead.
     * `:access_token_keystore` - optional dedicated access-token keystore;
       defaults to `:keystore`. Configure an AKP keystore here to move access
       tokens to ML-DSA while ID tokens, JARM, logout tokens, and signed
@@ -855,6 +857,13 @@ defmodule AttestoPhoenix.Config do
       `:interaction_ttl`.
     * `:interaction_max_entries` - maximum live parked interactions held by
       the default ETS store, separate from `:par_max_entries`. Default `8_192`.
+    * `:device_code_max_entries` - maximum live pending device-authorization
+      grants retained overall across clients before `POST /oauth/device_authorization`
+      refuses new requests with `503 temporarily_unavailable`. Default `1_024`.
+    * `:device_code_max_entries_per_client` - maximum live pending
+      device-authorization grants retained for one client before
+      `POST /oauth/device_authorization` refuses new requests for that client
+      with `503 temporarily_unavailable`. Default `64`.
     * `:par_store` - module implementing `AttestoPhoenix.PARStore`. Defaults to
       the single-node `AttestoPhoenix.Store.PAR.ETS`; use
       `AttestoPhoenix.Store.EctoPARStore` for a clustered/load-balanced
@@ -1151,8 +1160,17 @@ defmodule AttestoPhoenix.Config do
       reuse is detected only on a presentation after the window. Public
       clients that send DPoP proofs receive key-bound refresh tokens and are
       not exposed this way. Use `0`, or a shorter window, when public clients
-      refresh without DPoP and immediate reuse detection matters more than
-      retry recovery. With the bundled Ecto
+      refresh without DPoP and immediate reuse detection takes priority over
+      retry recovery. Rotation runs before `:authorize_scope` and the principal
+      callbacks (`:build_refresh_principal` / `:build_principal`), so a policy
+      refusal during refresh leaves the presented token consumed with its
+      successor withheld. Under a positive grace window, a later retry within
+      the window returns the stored successor; with `0` (or after the window
+      closes), the client's next attempt with that token triggers refresh-token
+      reuse detection and revokes the family. Hosts that refuse a refresh
+      before rotation can run policy checks inside `:refresh_completion` before
+      invoking its continuation, or roll back a database transaction around the
+      continuation on refusal. With the bundled Ecto
       refresh store, a non-zero value requires the application-wide
       `:refresh_successor_secret` described under `:refresh_store`, a positive
       `:sweep_interval_ms`, and supervision of the packaged sweeper or an
@@ -1659,6 +1677,8 @@ defmodule AttestoPhoenix.Config do
     par_max_entries: 1_024,
     interaction_max_entries: 8_192,
     par_max_record_bytes: 262_144,
+    device_code_max_entries: 1_024,
+    device_code_max_entries_per_client: 64,
     dpop_enabled: true,
     dpop_bound_access_tokens_required: false,
     post_quantum_signatures: false,
@@ -1825,6 +1845,8 @@ defmodule AttestoPhoenix.Config do
           par_max_entries: pos_integer(),
           interaction_max_entries: pos_integer(),
           par_max_record_bytes: pos_integer(),
+          device_code_max_entries: pos_integer(),
+          device_code_max_entries_per_client: pos_integer(),
           dpop_enabled: boolean(),
           dpop_bound_access_tokens_required: boolean(),
           post_quantum_signatures: boolean(),
@@ -5144,6 +5166,7 @@ defmodule AttestoPhoenix.Config do
     validate_wallet_attestation_challenge_store!(config.wallet_attestation_challenge_store)
     validate_key_attestation!(config)
     validate_credential_encryption!(config)
+    validate_general_keystore_classical!(config)
     validate_post_quantum_access_token_policy!(config)
     validate_access_token_keystore!(config.access_token_keystore)
     validate_authorization_grant_id_claim!(config)
@@ -6006,14 +6029,23 @@ defmodule AttestoPhoenix.Config do
   end
 
   defp validate_par_limits!(%__MODULE__{} = config) do
-    Enum.each([:par_max_entries, :interaction_max_entries, :par_max_record_bytes], fn key ->
-      value = Map.fetch!(config, key)
+    Enum.each(
+      [
+        :par_max_entries,
+        :interaction_max_entries,
+        :par_max_record_bytes,
+        :device_code_max_entries,
+        :device_code_max_entries_per_client
+      ],
+      fn key ->
+        value = Map.fetch!(config, key)
 
-      if !(is_integer(value) and value > 0) do
-        raise ArgumentError,
-              "AttestoPhoenix.Config: #{key} must be a positive integer; got #{inspect(value)}."
+        if !(is_integer(value) and value > 0) do
+          raise ArgumentError,
+                "AttestoPhoenix.Config: #{key} must be a positive integer; got #{inspect(value)}."
+        end
       end
-    end)
+    )
 
     :ok
   end
@@ -6712,6 +6744,41 @@ defmodule AttestoPhoenix.Config do
         raise ArgumentError,
               "AttestoPhoenix.Config: :credential_encryption_keystore must be a module implementing Attesto.Keystore; " <>
                 "got #{inspect(other)}."
+    end
+  end
+
+  # The general :keystore signs ID tokens, JARM responses, logout tokens, signed
+  # UserInfo, and signed introspection responses, which stay classical even when
+  # post-quantum access tokens are enabled. External signers expose their public
+  # signing JWK here; their sign/2 callback is never invoked.
+  defp validate_general_keystore_classical!(%__MODULE__{keystore: keystore}) do
+    cond do
+      keystore == StaticAKP ->
+        raise ArgumentError,
+              "AttestoPhoenix.Config: :keystore #{inspect(keystore)} signs with post-quantum ML-DSA keys; " <>
+                "the general :keystore must stay classical — configure a post-quantum signer on :access_token_keystore instead"
+
+      is_atom(keystore) and Attesto.Signer.external?(keystore) ->
+        validate_external_general_keystore!(keystore)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_external_general_keystore!(keystore) do
+    case discover_external_signing_alg(keystore) do
+      {:ok, alg} ->
+        if Attesto.SigningAlg.post_quantum_alg?(alg) do
+          raise ArgumentError,
+                "AttestoPhoenix.Config: :keystore #{inspect(keystore)} signs with #{alg}; " <>
+                  "the general :keystore must stay classical — configure a post-quantum signer on :access_token_keystore instead"
+        else
+          :ok
+        end
+
+      _other ->
+        :ok
     end
   end
 

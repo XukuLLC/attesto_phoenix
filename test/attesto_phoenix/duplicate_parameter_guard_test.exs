@@ -4,8 +4,17 @@ defmodule AttestoPhoenix.DuplicateParameterGuardTest do
   import Plug.Conn
 
   alias AttestoPhoenix.Config
-  alias AttestoPhoenix.Controller.PARController
-  alias AttestoPhoenix.Controller.TokenController
+
+  alias AttestoPhoenix.Controller.{
+    AuthorizeController,
+    CredentialController,
+    DeferredCredentialController,
+    EndSessionController,
+    PARController,
+    RegistrationController,
+    TokenController
+  }
+
   alias AttestoPhoenix.DuplicateParameterGuard
   alias Plug.Conn.WrapperError
   alias Plug.Parsers.ParseError
@@ -52,15 +61,20 @@ defmodule AttestoPhoenix.DuplicateParameterGuardTest do
     on_exit(fn -> :telemetry.detach(id) end)
   end
 
-  defp controller_config do
+  defp controller_config(overrides \\ []) do
     Config.new(
-      issuer: "https://issuer.example",
-      keystore: __MODULE__.Keystore,
-      repo: __MODULE__.Repo,
-      audience: "https://api.example",
-      load_client: fn _ -> {:error, :not_found} end,
-      verify_client_secret: fn _, _ -> false end,
-      load_principal: fn _ -> {:error, :not_found} end
+      Keyword.merge(
+        [
+          issuer: "https://issuer.example",
+          keystore: __MODULE__.Keystore,
+          repo: __MODULE__.Repo,
+          audience: "https://api.example",
+          load_client: fn _ -> {:error, :not_found} end,
+          verify_client_secret: fn _, _ -> false end,
+          load_principal: fn _ -> {:error, :not_found} end
+        ],
+        overrides
+      )
     )
   end
 
@@ -137,7 +151,7 @@ defmodule AttestoPhoenix.DuplicateParameterGuardTest do
     refute_received {:missing_analysis, _, _}
   end
 
-  test "malformed JSON records that the reader ran and retains Plug decoder rejection" do
+  test "malformed JSON records invalid encoding and retains Plug decoder rejection" do
     capture_missing_analysis()
     body = ~s({"client_name":)
 
@@ -146,14 +160,204 @@ defmodule AttestoPhoenix.DuplicateParameterGuardTest do
       |> put_req_header("content-type", "application/json")
 
     assert {:ok, ^body, analyzed} = DuplicateParameterGuard.read_body(conn, [])
-    assert analyzed.private[:attesto_phoenix_duplicate_parameter_analysis] == %{format: :json}
+    assert analyzed.private[:attesto_phoenix_duplicate_parameter_analysis] == %{error: :invalid_parameter_encoding}
     refute DuplicateParameterGuard.body_analysis_missing?(analyzed)
-    assert {:ok, cleaned} = DuplicateParameterGuard.validate_and_forget(analyzed)
+    assert {:error, :invalid_parameter_encoding, cleaned} = DuplicateParameterGuard.validate_and_forget(analyzed)
     refute Map.has_key?(cleaned.private, :attesto_phoenix_duplicate_parameter_analysis)
     refute Map.has_key?(cleaned.private, :attesto_phoenix_duplicate_parameter_chunks)
     refute_received {:missing_analysis, _, _}
 
     assert_raise ParseError, fn -> parse_json(conn) end
+  end
+
+  defmodule LenientJSONDecoder do
+    @moduledoc false
+    def decode!(_body), do: %{"client_name" => "example"}
+  end
+
+  test "bodies OTP JSON rejects are refused by the guard even under a lenient Plug decoder" do
+    capture_missing_analysis()
+
+    lenient_parser =
+      Plug.Parsers.init(
+        parsers: [:json],
+        pass: ["*/*"],
+        json_decoder: LenientJSONDecoder,
+        body_reader: {DuplicateParameterGuard, :read_body, []}
+      )
+
+    for body <- [
+          "",
+          ~s({"client_name":),
+          ~s({"client_name":"a","client_name":"b",}),
+          <<0xEF, 0xBB, 0xBF>> <> ~s({"client_name":"a","client_name":"b"}),
+          ~s({"client_name":"a"}{"client_name":"b"}),
+          <<"{", 0xFF, "}">>
+        ] do
+      conn =
+        Plug.Test.conn(:post, "/oauth/register", body)
+        |> put_req_header("content-type", "application/json")
+        |> Plug.Parsers.call(lenient_parser)
+        |> put_private(:attesto_phoenix_config, controller_config())
+
+      expected_body_params = if body == "", do: %{}, else: %{"client_name" => "example"}
+      assert conn.body_params == expected_body_params
+      refute DuplicateParameterGuard.body_analysis_missing?(conn)
+
+      assert {:error, :invalid_parameter_encoding, cleaned} =
+               DuplicateParameterGuard.validate_and_forget(conn)
+
+      refute Map.has_key?(cleaned.private, :attesto_phoenix_duplicate_parameter_analysis)
+
+      refused = ProbeController.call(conn, :show)
+      assert refused.status == 400
+      assert refused.halted
+      refute Map.has_key?(refused.private, :attesto_phoenix_duplicate_parameter_analysis)
+
+      response = JSON.decode!(refused.resp_body)
+      assert response["error"] == "invalid_request"
+      assert is_binary(response["error_description"])
+      refute response["error_description"] =~ "ambiguous"
+    end
+
+    refute_received {:missing_analysis, _, _}
+  end
+
+  test "invalid JSON bodies render each endpoint's 400 error without raising" do
+    owner = self()
+
+    config =
+      controller_config(
+        registration_enabled: true,
+        register_client: fn attrs ->
+          send(owner, {:unexpected_registration, attrs})
+          {:ok, attrs}
+        end,
+        load_client: fn client_id ->
+          send(owner, {:unexpected_client_lookup, client_id})
+          {:error, :not_found}
+        end,
+        on_event: fn event ->
+          send(owner, {:event, event})
+        end
+      )
+
+    lenient_parser =
+      Plug.Parsers.init(
+        parsers: [:json],
+        pass: ["*/*"],
+        json_decoder: LenientJSONDecoder,
+        body_reader: {DuplicateParameterGuard, :read_body, []}
+      )
+
+    for {body, parser_fun} <- [
+          {"", &parse_json/1},
+          {~s({"client_name":"a","client_name":"b",}), &Plug.Parsers.call(&1, lenient_parser)},
+          {<<0xEF, 0xBB, 0xBF>> <> ~s({"client_name":"a"}), &Plug.Parsers.call(&1, lenient_parser)}
+        ] do
+      for {controller, action, path, expected_error} <- [
+            {RegistrationController, :create, "/oauth/register", "invalid_client_metadata"},
+            {TokenController, :create, "/oauth/token", "invalid_request"},
+            {PARController, :create, "/oauth/par", "invalid_request"},
+            {CredentialController, :create, "/oauth/credential", "invalid_credential_request"},
+            {DeferredCredentialController, :create, "/oauth/deferred_credential", "invalid_credential_request"}
+          ] do
+        refused =
+          Plug.Test.conn(:post, path, body)
+          |> Map.put(:scheme, :https)
+          |> put_req_header("content-type", "application/json")
+          |> parser_fun.()
+          |> put_private(:attesto_phoenix_config, config)
+          |> controller.call(action)
+
+        assert refused.status == 400
+        assert refused.halted
+        assert get_resp_header(refused, "cache-control") == ["no-store"]
+        refute Map.has_key?(refused.private, :attesto_phoenix_duplicate_parameter_analysis)
+
+        response = JSON.decode!(refused.resp_body)
+        assert response["error"] == expected_error
+        assert is_binary(response["error_description"])
+        refute response["error_description"] =~ "ambiguous"
+      end
+    end
+
+    # AuthorizeController renders a direct 400 (JSON or HTML) and emits an authorization_failed event.
+    auth_json =
+      Plug.Test.conn(:post, "/oauth/authorize", "")
+      |> Map.put(:scheme, :https)
+      |> put_req_header("content-type", "application/json")
+      |> parse_json()
+      |> put_private(:attesto_phoenix_config, config)
+      |> AuthorizeController.call(:authorize)
+
+    assert auth_json.status == 400
+    assert auth_json.halted
+    auth_json_body = JSON.decode!(auth_json.resp_body)
+    assert auth_json_body["error"] == "invalid_request"
+    refute auth_json_body["error_description"] =~ "ambiguous"
+
+    assert_received {:event,
+                     %{
+                       name: :authorization_failed,
+                       result: "invalid_request",
+                       metadata: %{reason: :invalid_parameter_encoding}
+                     }}
+
+    auth_html =
+      Plug.Test.conn(:post, "/oauth/authorize", "")
+      |> Map.put(:scheme, :https)
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("accept", "text/html")
+      |> parse_json()
+      |> put_private(:attesto_phoenix_config, config)
+      |> AuthorizeController.call(:authorize)
+
+    assert auth_html.status == 400
+    assert auth_html.halted
+    assert get_resp_header(auth_html, "content-type") |> hd() =~ "text/html"
+    assert auth_html.resp_body =~ "invalid_request"
+    refute auth_html.resp_body =~ "ambiguous"
+
+    assert_received {:event,
+                     %{
+                       name: :authorization_failed,
+                       result: "invalid_request",
+                       metadata: %{reason: :invalid_parameter_encoding}
+                     }}
+
+    # EndSessionController renders a 400 negotiated error on invalid encoding.
+    end_session_json =
+      Plug.Test.conn(:post, "/oauth/logout", "")
+      |> Map.put(:scheme, :https)
+      |> put_req_header("content-type", "application/json")
+      |> parse_json()
+      |> put_private(:attesto_phoenix_config, config)
+      |> EndSessionController.call(:end_session)
+
+    assert end_session_json.status == 400
+    assert end_session_json.halted
+    end_session_body = JSON.decode!(end_session_json.resp_body)
+    assert end_session_body["error"] == "invalid_request"
+    refute end_session_body["error_description"] =~ "ambiguous"
+
+    end_session_html =
+      Plug.Test.conn(:post, "/oauth/logout", "")
+      |> Map.put(:scheme, :https)
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("accept", "text/html")
+      |> parse_json()
+      |> put_private(:attesto_phoenix_config, config)
+      |> EndSessionController.call(:end_session)
+
+    assert end_session_html.status == 400
+    assert end_session_html.halted
+    assert get_resp_header(end_session_html, "content-type") |> hd() =~ "text/html"
+    assert end_session_html.resp_body =~ "invalid_request"
+    refute end_session_html.resp_body =~ "ambiguous"
+
+    refute_received {:unexpected_registration, _}
+    refute_received {:unexpected_client_lookup, _}
   end
 
   test "complete analysis and requests without analyzable bodies do not emit missing diagnostics" do

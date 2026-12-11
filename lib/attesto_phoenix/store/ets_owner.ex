@@ -11,6 +11,8 @@ defmodule AttestoPhoenix.Store.ETSOwner do
 
   @owner_start_attempts 5
 
+  defguardp is_positive_integer(value) when is_integer(value) and value > 0
+
   @doc """
   Ensures that the named `table` exists with the caller-supplied `options`.
 
@@ -42,6 +44,20 @@ defmodule AttestoPhoenix.Store.ETSOwner do
     GenServer.call(
       __MODULE__,
       {:insert_bounded_expiring, table, options, key, value, expires_at, now, max_entries}
+    )
+  end
+
+  @doc false
+  @spec admit_device_code(atom(), String.t(), integer(), pos_integer(), pos_integer(), (-> term())) ::
+          term() | {:error, :capacity}
+  def admit_device_code(table, client_id, now, max_entries, max_per_client, issue_fun)
+      when is_atom(table) and is_binary(client_id) and is_integer(now) and is_positive_integer(max_entries) and
+             is_positive_integer(max_per_client) and is_function(issue_fun, 0) do
+    ensure_owner()
+
+    GenServer.call(
+      __MODULE__,
+      {:admit_device_code, table, client_id, now, max_entries, max_per_client, issue_fun}
     )
   end
 
@@ -80,6 +96,40 @@ defmodule AttestoPhoenix.Store.ETSOwner do
       end
 
     {:reply, result, state}
+  end
+
+  def handle_call({:admit_device_code, table, client_id, now, max_entries, max_per_client, issue_fun}, _from, state) do
+    reply =
+      case :ets.whereis(table) do
+        :undefined ->
+          issue_fun.()
+
+        _tid ->
+          {total, per_client} = count_live_pending_device_codes(table, client_id, now)
+
+          if total >= max_entries or per_client >= max_per_client do
+            {:error, :capacity}
+          else
+            issue_fun.()
+          end
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp count_live_pending_device_codes(table, client_id, now) do
+    :ets.foldl(
+      fn
+        {_hash, expires_at, %{status: :pending, data: %{client_id: cid}}}, {total, per_client}
+        when is_integer(expires_at) and expires_at > now ->
+          {total + 1, if(cid == client_id, do: per_client + 1, else: per_client)}
+
+        _row, acc ->
+          acc
+      end,
+      {0, 0},
+      table
+    )
   end
 
   defp ensure_table(table, options) do

@@ -1005,6 +1005,22 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
   # callers keep the JSON body. The body is encoded and sent directly (not
   # through Phoenix content negotiation) so a user agent that arrived without an
   # `Accept` header still receives the error rather than a 406.
+  @doc false
+  @spec render_validation_error(Plug.Conn.t(), Config.t() | nil, atom(), String.t()) :: Plug.Conn.t()
+  def render_validation_error(conn, config, reason, description) do
+    if config do
+      AuthorizationRefusal.emit(conn, config, "invalid_request", reason)
+    end
+
+    case config do
+      %Config{render_authorization_error: callback} when not is_nil(callback) ->
+        render_host_direct_error(conn, callback, 400, "invalid_request", description)
+
+      _ ->
+        render_default_direct_error(conn, 400, "invalid_request", description)
+    end
+  end
+
   defp render_direct_error(conn, config, reason) do
     description = direct_error_description(Callback.map_value(%{reason: reason}, :reason))
     code = direct_error_code(reason)

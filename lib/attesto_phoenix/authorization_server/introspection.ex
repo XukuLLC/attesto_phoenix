@@ -124,11 +124,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Introspection do
 
   # RFC 7662 §4 / RFC 9701 §5: build the core's caller-authorization predicate
   # from the host's optional `:introspection_authorize` callback, capturing the
-  # authenticated caller's client_id. When the host configures none, no
-  # predicate is passed and every authenticated caller may introspect any token
-  # (the single-trust-domain default). A deliberate `false` is an ordinary
+  # authenticated caller's client_id. When the host configures none,
+  # `default_authorized?/2` restricts active responses to tokens issued to or
+  # audienced to the authenticated caller. A deliberate `false` is an ordinary
   # authorization denial. Exceptions and non-boolean returns also downgrade the
-  # response to inactive, but emit one fixed warning so a policy integration
+  # response to inactive, and emit one fixed warning so a policy integration
   # fault is not mistaken for a deliberate denial.
   defp caller_authorize(%Config{} = config, client_id) do
     case Callback.config_callback(config, :introspection_authorize) do

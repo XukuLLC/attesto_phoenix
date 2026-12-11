@@ -7,11 +7,17 @@ defmodule AttestoPhoenix.ConfigTest do
   alias Attesto.DPoP.NonceStore.ETS
   alias Attesto.Keystore.StaticAKP
   alias Attesto.RequestObject.Policy
+  alias AttestoPhoenix.AuthorizationServer.Metadata
   alias AttestoPhoenix.ClientIdMetadata.Client, as: CIMDClient
   alias AttestoPhoenix.ClientIdMetadata.Fetcher.Req
   alias AttestoPhoenix.Config
   alias AttestoPhoenix.Store.EctoLogoutSessionStore
   alias AttestoPhoenix.Store.EctoRefreshStore
+
+  @mldsa_skip (case Attesto.MLDSA.generate_key("ML-DSA-44") do
+                 {:error, :unsupported} -> "ML-DSA is unavailable on this OTP/OpenSSL runtime"
+                 _other -> nil
+               end)
 
   defmodule Keystore do
     @behaviour Attesto.Keystore
@@ -336,32 +342,70 @@ defmodule AttestoPhoenix.ConfigTest do
                    end
     end
 
+    test "rejects StaticAKP as the general :keystore regardless of :post_quantum_signatures" do
+      for post_quantum_signatures <- [false, true] do
+        assert_raise ArgumentError,
+                     ~r/:keystore.*StaticAKP.*:access_token_keystore/,
+                     fn ->
+                       config(
+                         keystore: StaticAKP,
+                         post_quantum_signatures: post_quantum_signatures
+                       )
+                     end
+      end
+    end
+
+    if @mldsa_skip, do: @tag(skip: @mldsa_skip)
+
+    test "rejects an external ML-DSA signer as the general :keystore regardless of :post_quantum_signatures" do
+      {:ok, private_jwk} = Attesto.MLDSA.generate_key("ML-DSA-44")
+
+      Application.put_env(:attesto_phoenix, ExternalConfiguredSigner, signing_jwk: Attesto.Key.public_map(private_jwk))
+
+      on_exit(fn -> Application.delete_env(:attesto_phoenix, ExternalConfiguredSigner) end)
+
+      for post_quantum_signatures <- [false, true] do
+        assert_raise ArgumentError,
+                     ~r/:keystore.*ExternalConfiguredSigner.*ML-DSA-44.*:access_token_keystore/,
+                     fn ->
+                       config(
+                         keystore: ExternalConfiguredSigner,
+                         post_quantum_signatures: post_quantum_signatures
+                       )
+                     end
+      end
+
+      assert Metadata.classical_keystore_signing_algs(Keystore, ["RS256"]) == ["RS256"]
+
+      assert_raise ArgumentError,
+                   ~r/:keystore.*ExternalConfiguredSigner.*ML-DSA-44.*:access_token_keystore/,
+                   fn ->
+                     Metadata.classical_keystore_signing_algs(ExternalConfiguredSigner, ["RS256"])
+                   end
+    end
+
     test "external signer policy reads only the public JWK during config preparation" do
       assert %Config{access_token_keystore: ExternalClassicalSigner} =
                config(access_token_keystore: ExternalClassicalSigner)
     end
 
+    if @mldsa_skip, do: @tag(skip: @mldsa_skip)
+
     test "rejects an external ML-DSA signer during Phoenix config preparation" do
-      case Attesto.MLDSA.generate_key("ML-DSA-44") do
-        {:ok, private_jwk} ->
-          Application.put_env(:attesto_phoenix, ExternalConfiguredSigner,
-            signing_jwk: Attesto.Key.public_map(private_jwk)
-          )
+      {:ok, private_jwk} = Attesto.MLDSA.generate_key("ML-DSA-44")
 
-          on_exit(fn -> Application.delete_env(:attesto_phoenix, ExternalConfiguredSigner) end)
+      Application.put_env(:attesto_phoenix, ExternalConfiguredSigner, signing_jwk: Attesto.Key.public_map(private_jwk))
 
-          assert_raise ArgumentError,
-                       ~r/signs with ML-DSA-44 and requires :post_quantum_signatures to be true/,
-                       fn ->
-                         config(
-                           access_token_keystore: ExternalConfiguredSigner,
-                           post_quantum_signatures: false
-                         )
-                       end
+      on_exit(fn -> Application.delete_env(:attesto_phoenix, ExternalConfiguredSigner) end)
 
-        {:error, :unsupported} ->
-          :ok
-      end
+      assert_raise ArgumentError,
+                   ~r/signs with ML-DSA-44 and requires :post_quantum_signatures to be true/,
+                   fn ->
+                     config(
+                       access_token_keystore: ExternalConfiguredSigner,
+                       post_quantum_signatures: false
+                     )
+                   end
     end
 
     test "passes a dedicated access-token keystore to core and validates its contract" do

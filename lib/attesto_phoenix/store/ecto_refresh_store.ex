@@ -12,9 +12,11 @@ defmodule AttestoPhoenix.Store.EctoRefreshStore do
   Positive retry state is authenticated-encrypted before the transaction. The
   encryption key must be stable across every node that can serve the family.
   Strict rotation stores only `%{retry_until: now, recoverable: false}` and
-  needs no encryption secret. Expired retry state is redacted by the sweeper,
-  while a consumed parent is retained until that deadline or its own expiry,
-  whichever comes first. Family revocation
+  does not use an encryption secret. Expired retry state is redacted by the
+  sweeper once the retry deadline passes (leaving the encrypted successor
+  recoverable only until the earlier of the retry deadline and the parent's
+  own expiry), while the consumed parent row itself is retained until its own
+  expiry (`expires_at`) so reuse detection stays active. Family revocation
   is also recorded in the separate `RefreshFamilyRevocation` table, whose
   tombstones are never swept.
   """

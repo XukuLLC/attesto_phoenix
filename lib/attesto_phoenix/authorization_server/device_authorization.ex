@@ -23,8 +23,12 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorization do
   """
 
   alias Attesto.{DeviceCode, MapParams, ResourceIndicator, Scope}
-  alias AttestoPhoenix.AuthorizationServer.DefaultResource
+  alias Attesto.DeviceCodeStore.ETS
+  alias AttestoPhoenix.AuthorizationServer.{DefaultResource, ScopeAuthorization}
   alias AttestoPhoenix.{ClientIdMetadata, Config, DPoP.Adapter, OAuthError}
+  alias AttestoPhoenix.Store.ETSOwner
+
+  require Logger
 
   @error_invalid_request :invalid_request
   @error_invalid_scope :invalid_scope
@@ -32,6 +36,13 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorization do
   @error_invalid_dpop_proof :invalid_dpop_proof
   @error_invalid_client :invalid_client
   @error_server_error :server_error
+  @error_temporarily_unavailable :temporarily_unavailable
+
+  # Match dynamic client registration's scope metadata byte cap (8 KiB) and
+  # collection cap (64 tokens) so an unauthenticated/public device request
+  # cannot retain oversized scope lists in ETS or PostgreSQL.
+  @max_scope_bytes 8_192
+  @max_scope_tokens 64
 
   defmodule Request do
     @moduledoc "Plain-data device-authorization request the controller builds from the conn."
@@ -65,8 +76,11 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorization do
 
     with {:ok, store} <- require_store(config),
          {:ok, client_id} <- resolve_client_id(config, request),
-         {:ok, scope} <- parse_scope(params),
-         {:ok, resource} <- resolve_resource(config, client, scope, params),
+         {:ok, requested_scope} <- parse_scope(params),
+         {:ok, requested_resource} <- validate_resource(params),
+         {:ok, requested_resource} <- authorize_resource(config, client, requested_resource),
+         {:ok, scope} <- authorize_scope(config, client, requested_scope, requested_resource),
+         {:ok, resource, scope} <- resolve_default_resource(config, client, requested_resource, scope),
          {:ok, dpop_jkt} <- resolve_dpop(config, request),
          :ok <- require_dpop_for_public(request, dpop_jkt),
          {:ok, issued} <- issue(store, config, client_id, scope, resource, dpop_jkt) do
@@ -91,48 +105,94 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorization do
     end
   end
 
-  # RFC 8628 §3.1: scope is OPTIONAL and space-delimited; it is bound to the
-  # device code here and authorized (host scope policy) at the token endpoint
-  # after the user approves, mirroring the authorization-code flow.
+  # RFC 8628 §3.1: scope is OPTIONAL and space-delimited. Enforce the byte and
+  # token-count limits before splitting or running policy checks so oversized
+  # inputs are rejected before allocation or storage.
   defp parse_scope(params) do
     case Map.get(params, "scope") do
       nil ->
         {:ok, []}
 
-      value when is_binary(value) ->
-        tokens = String.split(value, " ", trim: true)
+      value when is_binary(value) and byte_size(value) > @max_scope_bytes ->
+        {:error, error(@error_invalid_scope, "scope exceeds maximum length")}
 
-        if Enum.all?(tokens, &Scope.valid_token?/1),
-          do: {:ok, tokens},
-          else: {:error, error(@error_invalid_scope, "scope contains an invalid token")}
+      value when is_binary(value) ->
+        tokens = Scope.parse(value)
+
+        cond do
+          length(tokens) > @max_scope_tokens ->
+            {:error, error(@error_invalid_scope, "scope exceeds maximum token count")}
+
+          Scope.valid_list?(tokens) ->
+            {:ok, tokens}
+
+          true ->
+            {:error, error(@error_invalid_scope, "scope contains an invalid token")}
+        end
 
       _ ->
         {:error, error(@error_invalid_scope, "scope must be a string")}
     end
   end
 
-  # RFC 8707 §2: validate (§2.1) + authorize (§2.2) the requested resource
-  # indicator(s) and bind them to the device code, exactly as the authorize
-  # endpoint binds them to an authorization code. A request naming no resource
-  # takes the host's `:default_resources_for` choice, authorized the same way.
-  defp resolve_resource(config, client, scope, params) do
-    with {:ok, requested} <- validate_resource(params),
-         {:ok, resources} <- default_resource(config, client, requested, scope) do
-      case ResourceIndicator.authorize(
-             resources,
-             Config.allowed_resources(config, ClientIdMetadata.host_client(client))
-           ) do
-        {:ok, resources} -> {:ok, resources}
-        {:error, :invalid_target} -> {:error, error(@error_invalid_target, "the requested resource is not served")}
-      end
+  # Reuse the authorization endpoint's scope policy (`ScopeAuthorization.authorize/4`):
+  # without a custom `:authorize_scope` callback, this enforces the configured
+  # `:scopes_supported` catalog.
+  defp authorize_scope(config, client, requested_scope, resources) do
+    apply_scope_policy(config, client, requested_scope, resources, &ScopeAuthorization.within_request?/2)
+  end
+
+  defp apply_scope_policy(config, client, scope, resources, within?) do
+    case ScopeAuthorization.authorize(config, client, scope, resources) do
+      {:ok, granted} ->
+        if within?.(granted, scope) and length(granted) <= @max_scope_tokens and Scope.valid_list?(granted) do
+          {:ok, granted}
+        else
+          {:error, error(@error_invalid_scope, "the requested scope is not allowed")}
+        end
+
+      {:error, :invalid_scope} ->
+        {:error, error(@error_invalid_scope, "the requested scope is not allowed")}
+
+      {:error, :invalid_target} ->
+        {:error, error(@error_invalid_target, "the resource for this request is not served")}
     end
   end
 
-  defp default_resource(config, client, requested, scope) do
-    case DefaultResource.resolve_requested_scope(config, client, requested, scope) do
-      {:ok, resources} -> {:ok, resources}
-      {:error, :invalid_scope} -> {:error, error(@error_invalid_scope, "the requested scope is not allowed")}
+  # RFC 8707 §2: validate (§2.1) + authorize (§2.2) the requested resource
+  # indicator(s) and bind them to the device code, matching the authorize
+  # endpoint. A request naming no resource takes the host's
+  # `:default_resources_for` choice, authorized the same way; a three-argument
+  # scope policy is consulted again with the default resources and may only
+  # narrow the previously authorized scope.
+  defp authorize_resource(config, client, resources) do
+    case ResourceIndicator.authorize(
+           resources,
+           Config.allowed_resources(config, ClientIdMetadata.host_client(client))
+         ) do
+      {:ok, authorized} -> {:ok, authorized}
+      {:error, :invalid_target} -> {:error, error(@error_invalid_target, "the requested resource is not served")}
+    end
+  end
+
+  defp resolve_default_resource(config, client, [], scope) do
+    with {:ok, [_ | _] = resources} <- DefaultResource.resolve(config, client, [], scope),
+         {:ok, authorized} <- authorize_resource(config, client, resources),
+         {:ok, final_scope} <- reauthorize_default_scope(config, client, scope, authorized) do
+      {:ok, authorized, final_scope}
+    else
+      {:ok, []} -> {:ok, [], scope}
       {:error, :invalid_target} -> {:error, error(@error_invalid_target, "the resource for this request is not served")}
+      {:error, %OAuthError{}} = err -> err
+    end
+  end
+
+  defp resolve_default_resource(_config, _client, resources, scope), do: {:ok, resources, scope}
+
+  defp reauthorize_default_scope(config, client, scope, resources) do
+    case Config.authorize_scope_callback(config) do
+      {_callback, 3} -> apply_scope_policy(config, client, scope, resources, &(&1 -- &2 == []))
+      {_callback, 2} -> {:ok, scope}
     end
   end
 
@@ -180,15 +240,64 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorization do
       %{client_id: client_id, scope: scope, resource: resource}
       |> MapParams.put_optional(:dpop_jkt, dpop_jkt)
 
-    case DeviceCode.issue(store, attrs,
-           ttl: Keyword.get(opts, :code_ttl_seconds),
-           user_code_length: Keyword.get(opts, :user_code_length)
-         ) do
-      {:ok, issued} -> {:ok, issued}
+    issue_opts = [
+      ttl: Keyword.get(opts, :code_ttl_seconds),
+      user_code_length: Keyword.get(opts, :user_code_length)
+    ]
+
+    result = admit_and_issue(store, config, client_id, fn -> DeviceCode.issue(store, attrs, issue_opts) end)
+
+    case result do
+      {:ok, issued} ->
+        {:ok, issued}
+
+      {:error, :capacity} ->
+        Logger.warning(
+          "AttestoPhoenix device-code store capacity is exhausted; device authorization request was not stored"
+        )
+
+        {:error,
+         OAuthError.new(@error_temporarily_unavailable, "device authorization storage is temporarily unavailable",
+           status: 503
+         )}
+
       # Could not allocate a unique user_code after retries — a transient
       # capacity condition, not a client error.
-      {:error, :user_code_unavailable} -> {:error, error(@error_server_error, "could not allocate a user code; retry")}
-      {:error, _reason} -> {:error, error(@error_invalid_request, "invalid device authorization request")}
+      {:error, :user_code_unavailable} ->
+        {:error, error(@error_server_error, "could not allocate a user code; retry")}
+
+      {:error, _reason} ->
+        {:error, error(@error_invalid_request, "invalid device authorization request")}
+    end
+  end
+
+  defp admit_and_issue(ETS = store, config, client_id, issue_fun) do
+    now = System.system_time(:second)
+
+    ETSOwner.admit_device_code(
+      store,
+      client_id,
+      now,
+      config.device_code_max_entries,
+      config.device_code_max_entries_per_client,
+      issue_fun
+    )
+  end
+
+  defp admit_and_issue(store, config, client_id, issue_fun) do
+    if Code.ensure_loaded?(store) and function_exported?(store, :live_pending_counts, 2) do
+      now = System.system_time(:second)
+
+      case store.live_pending_counts(client_id, now) do
+        {:ok, %{total: total, client: per_client}}
+        when total >= config.device_code_max_entries or per_client >= config.device_code_max_entries_per_client ->
+          {:error, :capacity}
+
+        {:ok, %{total: _total, client: _per_client}} ->
+          issue_fun.()
+      end
+    else
+      issue_fun.()
     end
   end
 

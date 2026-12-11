@@ -74,6 +74,25 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
     end
   end
 
+  defmodule ChallengeDroppingCodeStore do
+    @moduledoc false
+    use Attesto.Test.CodeStoreDelegates, to: ETS
+
+    @impl true
+    def read(code_hash) do
+      case ETS.read(code_hash) do
+        {:ok, %{data: data} = record} -> {:ok, %{record | data: Map.put(data, :code_challenge, nil)}}
+        other -> other
+      end
+    end
+
+    @impl true
+    def claim(code_hash) do
+      send(self(), {__MODULE__, :claim_called})
+      ETS.claim(code_hash)
+    end
+  end
+
   defmodule OneShotLookupFailureRefreshStore do
     @moduledoc false
     @behaviour Attesto.RefreshStore
@@ -721,6 +740,110 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
                ETS.read(Attesto.Secret.hash(Process.get(:auth_code)))
     end
 
+    test "refuses redemption with invalid_grant when policy requires PKCE and the store returns code_challenge: nil" do
+      start_code_store("oc_user-1", ["read"])
+      test_pid = self()
+
+      # Default require_pkce: true for a confidential client.
+      confidential_config =
+        config(
+          code_store: ChallengeDroppingCodeStore,
+          build_principal: fn client, subject, scope ->
+            send(test_pid, :mint_called)
+            %{kind: "client", sub: ensure_sub(subject), scopes: scope, claims: %{"client_id" => client.id}}
+          end
+        )
+
+      req =
+        request(confidential_config,
+          grant_type: "authorization_code",
+          params: %{
+            "code" => Process.get(:auth_code),
+            "redirect_uri" => @redirect_uri
+          }
+        )
+
+      assert {:error, %OAuthError{error: :invalid_grant, status: 400}, _events} =
+               Token.issue(confidential_config, req)
+
+      refute_received {ChallengeDroppingCodeStore, :claim_called}
+      refute_received :mint_called
+
+      # Public client still requires PKCE even when require_pkce: false.
+      public_config =
+        config(
+          code_store: ChallengeDroppingCodeStore,
+          require_pkce: false,
+          client_public?: fn c -> Map.get(c, :public?, false) end,
+          build_principal: fn client, subject, scope ->
+            send(test_pid, :mint_called)
+            %{kind: "client", sub: ensure_sub(subject), scopes: scope, claims: %{"client_id" => client.id}}
+          end
+        )
+
+      public_req =
+        request(public_config,
+          client: Map.put(@client, :public?, true),
+          client_auth_method: :none,
+          grant_type: "authorization_code",
+          params: %{
+            "code" => Process.get(:auth_code),
+            "redirect_uri" => @redirect_uri
+          }
+        )
+
+      assert {:error, %OAuthError{error: :invalid_grant, status: 400}, _events} =
+               Token.issue(public_config, public_req)
+
+      refute_received {ChallengeDroppingCodeStore, :claim_called}
+      refute_received :mint_called
+    end
+
+    test "refuses code_verifier (including empty string) when a code was issued without a challenge (RFC 9700 §4.8.2)" do
+      start_supervised!(ETS)
+      ETS.reset()
+
+      {:ok, code} =
+        Attesto.AuthorizationCode.issue(ETS, %{
+          client_id: "client-1",
+          subject: "oc_user-1",
+          scope: ["read"],
+          redirect_uri: @redirect_uri,
+          code_challenge: nil,
+          code_challenge_method: nil,
+          family_id: "no-pkce-family"
+        })
+
+      config = config(code_store: ETS, require_pkce: false)
+
+      for bad_verifier <- [@code_verifier, ""] do
+        req =
+          request(config,
+            grant_type: "authorization_code",
+            params: %{
+              "code" => code,
+              "redirect_uri" => @redirect_uri,
+              "code_verifier" => bad_verifier
+            }
+          )
+
+        assert {:error, %OAuthError{error: :invalid_grant, status: 400}, _events} = Token.issue(config, req)
+      end
+
+      # Without code_verifier, the relaxed confidential code still redeems.
+      ok_req =
+        request(config,
+          grant_type: "authorization_code",
+          params: %{
+            "code" => code,
+            "redirect_uri" => @redirect_uri
+          }
+        )
+
+      assert {:ok, response, _events} = Token.issue(config, ok_req)
+      assert is_binary(response.access_token)
+    end
+
     test "a pairwise client's ID Token and access token carry the derived sub; each token seals the host subject separately" do
       salt = String.duplicate("k", 32)
       code_store = start_code_store("oc_user-1", ["openid"])
@@ -1057,7 +1180,13 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
           ["UniversityDegreeCredential"]
         )
 
-      config = config(code_store: code_store)
+      config =
+        config(
+          code_store: code_store,
+          credential_configurations_supported: %{
+            "UniversityDegreeCredential" => %{"scope" => "credential"}
+          }
+        )
 
       request =
         request(config,
@@ -1081,6 +1210,90 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
                  "type" => "openid_credential",
                  "credential_configuration_id" => "UniversityDegreeCredential",
                  "credential_identifiers" => ["UniversityDegreeCredential"]
+               }
+             ]
+    end
+
+    test "token-endpoint scope narrowing drops scope-derived credential ids at code redemption while preserving explicit authorization_details" do
+      supported = %{
+        "ScopeDerived" => %{"format" => "dc+sd-jwt", "scope" => "cred", "vct" => "https://issuer.example/vct/scope"},
+        "Explicit" => %{"format" => "dc+sd-jwt", "scope" => "cred", "vct" => "https://issuer.example/vct/explicit"}
+      }
+
+      drop_policy = fn _client, requested -> {:ok, requested -- ["cred"]} end
+
+      # Scope-derived id only: dropping `cred` removes both the token claim and echoed authorization_details.
+      code_store =
+        start_code_store_with_claims(
+          "oc_user-1",
+          ["openid", "cred"],
+          %{
+            "credential_configuration_ids" => ["ScopeDerived"],
+            "attesto_phoenix.credential_authorization_details_ids" => []
+          },
+          []
+        )
+
+      config =
+        config(
+          code_store: code_store,
+          authorize_scope: drop_policy,
+          credential_configurations_supported: supported
+        )
+
+      req =
+        request(config,
+          grant_type: "authorization_code",
+          params: %{
+            "code" => Process.get(:auth_code),
+            "code_verifier" => @code_verifier,
+            "redirect_uri" => @redirect_uri
+          }
+        )
+
+      assert {:ok, response, _events} = Token.issue(config, req)
+      assert response.scope == "openid"
+      refute claim!(response.access_token, "credential_configuration_ids")
+      refute Map.has_key?(response, :authorization_details)
+
+      # Mixed scope-derived + explicit authorization_details: dropping `cred` removes only the scope-derived id.
+      mixed_store =
+        start_code_store_with_claims(
+          "oc_user-1",
+          ["openid", "cred"],
+          %{
+            "credential_configuration_ids" => ["ScopeDerived", "Explicit"],
+            "attesto_phoenix.credential_authorization_details_ids" => ["Explicit"]
+          },
+          []
+        )
+
+      mixed_config =
+        config(
+          code_store: mixed_store,
+          authorize_scope: drop_policy,
+          credential_configurations_supported: supported
+        )
+
+      mixed_req =
+        request(mixed_config,
+          grant_type: "authorization_code",
+          params: %{
+            "code" => Process.get(:auth_code),
+            "code_verifier" => @code_verifier,
+            "redirect_uri" => @redirect_uri
+          }
+        )
+
+      assert {:ok, mixed_response, _events} = Token.issue(mixed_config, mixed_req)
+      assert mixed_response.scope == "openid"
+      assert claim!(mixed_response.access_token, "credential_configuration_ids") == ["Explicit"]
+
+      assert mixed_response.authorization_details == [
+               %{
+                 "type" => "openid_credential",
+                 "credential_configuration_id" => "Explicit",
+                 "credential_identifiers" => ["Explicit"]
                }
              ]
     end
@@ -2016,13 +2229,103 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
       assert claim!(response.access_token, "client_id") == "client-1"
     end
 
-    test "a consumed device_code cannot be redeemed twice" do
-      config = device_config()
+    test "a consumed device_code cannot be redeemed twice and replay leaves the first redemption's refresh family live" do
+      refresh_store = start_refresh_store()
+      Attesto.RefreshStore.ETS.reset()
+
+      config =
+        device_config(
+          refresh_store: refresh_store,
+          issue_refresh_token?: fn _client, _scope -> true end
+        )
+
       %{device_code: dc, user_code: uc} = issue_device_code()
       :ok = Attesto.DeviceCode.approve(Attesto.DeviceCodeStore.ETS, uc, %{subject: "user-1", scope: ["read"]})
 
-      assert {:ok, _, _} = Token.issue(config, device_request(config, dc))
+      assert {:ok, %{refresh_token: refresh_token}, _} = Token.issue(config, device_request(config, dc))
       assert {:error, %OAuthError{error: :invalid_grant}, _} = Token.issue(config, device_request(config, dc))
+
+      # RFC 8628 defines no replay revocation on device codes: the first redemption's refresh token still rotates.
+      refresh_req = request(config, grant_type: "refresh_token", params: %{"refresh_token" => refresh_token})
+      assert {:ok, %{refresh_token: successor}, _} = Token.issue(config, refresh_req)
+      assert is_binary(successor) and successor != refresh_token
+    end
+
+    test "concurrent revoke_subject, revoke_session, and revoke_client during redemption leave no live refresh family" do
+      refresh_store = start_refresh_store()
+
+      for {label, revoke_fun} <- [
+            {"subject", fn cfg -> AttestoPhoenix.Revocation.revoke_subject(cfg, "user-1") end},
+            {"session", fn cfg -> AttestoPhoenix.Revocation.revoke_session(cfg, "sid-device-1") end},
+            {"client", fn cfg -> AttestoPhoenix.Revocation.revoke_client(cfg, "client-1") end}
+          ] do
+        Attesto.DeviceCodeStore.ETS.reset()
+        Attesto.RefreshStore.ETS.reset()
+        parent = self()
+
+        cfg_ref = :erlang.make_ref()
+
+        config =
+          device_config(
+            refresh_store: refresh_store,
+            issue_refresh_token?: fn _client, _scope -> true end,
+            build_principal: fn client, subject, scope ->
+              if cfg = Process.delete({:revocation_config, cfg_ref}) do
+                send(parent, {:revoked, label, revoke_fun.(cfg)})
+              end
+
+              %{
+                kind: "client",
+                sub: "oc_" <> to_string(subject),
+                scopes: scope,
+                claims: %{"client_id" => Map.get(client, :id)}
+              }
+            end
+          )
+
+        Process.put({:revocation_config, cfg_ref}, config)
+
+        %{device_code: dc, user_code: uc} = issue_device_code(["read"])
+
+        :ok =
+          Attesto.DeviceCode.approve(Attesto.DeviceCodeStore.ETS, uc, %{
+            subject: "user-1",
+            scope: ["read"],
+            claims: %{"sid" => "sid-device-1"}
+          })
+
+        result = Token.issue(config, device_request(config, dc))
+
+        assert_received {:revoked, ^label, {:ok, %{refresh_families: 1}}}
+        assert {:error, %OAuthError{error: :invalid_grant}, _events} = result
+        assert :ets.info(Attesto.RefreshStore.ETS, :size) == 0
+      end
+    end
+
+    test "a lost consume race revokes the pre-issued refresh family" do
+      refresh_store = start_refresh_store()
+      Attesto.RefreshStore.ETS.reset()
+
+      config =
+        device_config(
+          refresh_store: refresh_store,
+          issue_refresh_token?: fn _client, _scope -> true end,
+          authorize_scope: fn _client, requested ->
+            if hash = Process.delete(:consume_before_redeem) do
+              {:ok, _} = Attesto.DeviceCodeStore.ETS.consume(hash, %{now: System.system_time(:second)})
+            end
+
+            {:ok, requested}
+          end
+        )
+
+      %{device_code: dc, user_code: uc} = issue_device_code(["read"])
+      :ok = Attesto.DeviceCode.approve(Attesto.DeviceCodeStore.ETS, uc, %{subject: "user-1", scope: ["read"]})
+
+      Process.put(:consume_before_redeem, Attesto.Secret.hash(dc))
+
+      assert {:error, %OAuthError{error: :invalid_grant}, _events} = Token.issue(config, device_request(config, dc))
+      assert :ets.info(Attesto.RefreshStore.ETS, :size) == 0
     end
   end
 
@@ -2435,13 +2738,26 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
       assert claim!(response.id_token, "aud") == "client-1"
     end
 
-    test "a consumed auth_req_id cannot be redeemed twice (single use)" do
-      config = ciba_config()
+    test "a consumed auth_req_id cannot be redeemed twice and replay leaves the first redemption's refresh family live" do
+      refresh_store = start_refresh_store()
+      Attesto.RefreshStore.ETS.reset()
+
+      config =
+        ciba_config(
+          refresh_store: refresh_store,
+          issue_refresh_token?: fn _client, _scope -> true end
+        )
+
       %{auth_req_id: arid} = issue_ciba()
       {:ok, _} = Attesto.CIBA.approve(Attesto.CIBAStore.ETS, arid, %{subject: "user-1", scope: ["openid"]})
 
-      assert {:ok, _, _} = Token.issue(config, ciba_request(config, arid))
+      assert {:ok, %{refresh_token: refresh_token}, _} = Token.issue(config, ciba_request(config, arid))
       assert {:error, %OAuthError{error: :invalid_grant}, _} = Token.issue(config, ciba_request(config, arid))
+
+      # CIBA Core 1.0 defines no replay revocation on auth_req_id: the first redemption's refresh token still rotates.
+      refresh_req = request(config, grant_type: "refresh_token", params: %{"refresh_token" => refresh_token})
+      assert {:ok, %{refresh_token: successor}, _} = Token.issue(config, refresh_req)
+      assert is_binary(successor) and successor != refresh_token
     end
 
     test "a different client cannot redeem another client's auth_req_id → invalid_grant" do
@@ -2458,6 +2774,83 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
         )
 
       assert {:error, %OAuthError{error: :invalid_grant}, _} = Token.issue(config, other)
+    end
+
+    test "concurrent revoke_subject, revoke_session, and revoke_client during redemption leave no live refresh family" do
+      refresh_store = start_refresh_store()
+
+      for {label, revoke_fun} <- [
+            {"subject", fn cfg -> AttestoPhoenix.Revocation.revoke_subject(cfg, "user-1") end},
+            {"session", fn cfg -> AttestoPhoenix.Revocation.revoke_session(cfg, "sid-ciba-1") end},
+            {"client", fn cfg -> AttestoPhoenix.Revocation.revoke_client(cfg, "client-1") end}
+          ] do
+        Attesto.CIBAStore.ETS.reset()
+        Attesto.RefreshStore.ETS.reset()
+        parent = self()
+
+        cfg_ref = :erlang.make_ref()
+
+        config =
+          ciba_config(
+            refresh_store: refresh_store,
+            issue_refresh_token?: fn _client, _scope -> true end,
+            build_principal: fn client, subject, scope ->
+              if cfg = Process.delete({:revocation_config, cfg_ref}) do
+                send(parent, {:revoked, label, revoke_fun.(cfg)})
+              end
+
+              %{
+                kind: "client",
+                sub: "oc_" <> to_string(subject),
+                scopes: scope,
+                claims: %{"client_id" => Map.get(client, :id)}
+              }
+            end
+          )
+
+        Process.put({:revocation_config, cfg_ref}, config)
+
+        %{auth_req_id: arid} = issue_ciba(["openid"])
+
+        {:ok, _} =
+          Attesto.CIBA.approve(Attesto.CIBAStore.ETS, arid, %{
+            subject: "user-1",
+            scope: ["openid"],
+            claims: %{"sid" => "sid-ciba-1"}
+          })
+
+        result = Token.issue(config, ciba_request(config, arid))
+
+        assert_received {:revoked, ^label, {:ok, %{refresh_families: 1}}}
+        assert {:error, %OAuthError{error: :invalid_grant}, _events} = result
+        assert :ets.info(Attesto.RefreshStore.ETS, :size) == 0
+      end
+    end
+
+    test "a lost consume race revokes the pre-issued CIBA refresh family" do
+      refresh_store = start_refresh_store()
+      Attesto.RefreshStore.ETS.reset()
+
+      config =
+        ciba_config(
+          refresh_store: refresh_store,
+          issue_refresh_token?: fn _client, _scope -> true end,
+          authorize_scope: fn _client, requested ->
+            if hash = Process.delete(:consume_ciba_before_redeem) do
+              {:ok, _} = Attesto.CIBAStore.ETS.consume(hash, %{now: System.system_time(:second)})
+            end
+
+            {:ok, requested}
+          end
+        )
+
+      %{auth_req_id: arid} = issue_ciba(["openid"])
+      {:ok, _} = Attesto.CIBA.approve(Attesto.CIBAStore.ETS, arid, %{subject: "user-1", scope: ["openid"]})
+
+      Process.put(:consume_ciba_before_redeem, Attesto.Secret.hash(arid))
+
+      assert {:error, %OAuthError{error: :invalid_grant}, _events} = Token.issue(config, ciba_request(config, arid))
+      assert :ets.info(Attesto.RefreshStore.ETS, :size) == 0
     end
   end
 

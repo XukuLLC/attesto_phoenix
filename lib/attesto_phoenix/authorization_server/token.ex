@@ -55,9 +55,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
     ResourceIndicator
   }
 
+  alias Attesto.DeviceCode.Grant
   alias AttestoPhoenix.AuthorizationCodePrivateContext, as: PrivateContext
   alias AttestoPhoenix.AuthorizationServer.Continuation
   alias AttestoPhoenix.AuthorizationServer.JwtBearer
+  alias AttestoPhoenix.AuthorizationServer.RequestPolicy
   alias AttestoPhoenix.AuthorizationServer.ScopeAuthorization
   alias AttestoPhoenix.AuthorizationServer.SenderConstraint
   alias AttestoPhoenix.AuthorizationServer.SubjectIdentifier
@@ -347,6 +349,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
          {:ok, redirect_uri} <- require_param(params, "redirect_uri"),
          {:ok, binding, token_type, pending_claim} <- resolve_sender_constraint(request),
          :ok <- commit_claim_for_presented_grant(request, :code, code, pending_claim),
+         :ok <- require_stored_pkce_challenge(request, code),
          {:ok, grant} <-
            redeem_code(
              request,
@@ -414,30 +417,15 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # resource/acr+auth_time mint a token exactly as the authorization-code grant
   # does; a refresh token follows the host `:issue_refresh_token?` gate.
   defp dispatch(%Request{grant_type: @grant_device_code} = request) do
-    %{config: config, client: client, params: params} = request
+    %{params: params} = request
 
     with {:ok, device_code} <- require_param(params, "device_code"),
          {:ok, binding, token_type, pending_claim} <- resolve_sender_constraint(request),
-         redemption = redeem_device_code(request, device_code, SenderConstraint.binding_jkt(binding)),
-         :ok <- commit_claim_for_polling_grant(config, redemption, pending_claim),
-         {:ok, grant} <- redemption,
-         {:ok, audience} <- resolve_code_resource(grant, params),
-         {:ok, scope} <- authorize_scope(config, client, grant.scope, audience),
-         :ok <- require_granted_scope_within_ceiling(scope, grant.scope),
-         {:ok, response} <-
-           mint(
-             request,
-             grant.subject,
-             scope,
-             token_type,
-             binding,
-             %{},
-             # RFC 8707 aud from the bound resource set; RFC 9470 acr/auth_time
-             # the verification page recorded onto the approved code.
-             audience_opts(audience) ++ auth_context_opts(Callback.map_value(grant, :claims))
-           ) do
-      issued = token_issued_event(request, grant.subject, scope, "device_code", token_type, binding)
-      maybe_issue_refresh_token(request, grant, scope, token_type, binding, response, [issued], "device_code")
+         {:ok, prepared} <-
+           prepare_polling_grant_refresh(request, :device_code, device_code, {token_type, binding}, pending_claim) do
+      with_preissued_refresh(prepared, device_grant_error(:invalid_grant), fn ->
+        finish_device_code(request, device_code, {token_type, binding}, pending_claim, prepared)
+      end)
     end
   end
 
@@ -481,47 +469,15 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # carries one - the scope always includes `openid`); a refresh token follows
   # the host `:issue_refresh_token?` gate.
   defp dispatch(%Request{grant_type: @grant_ciba} = request) do
-    %{config: config, client: client, params: params} = request
+    %{params: params} = request
 
     with {:ok, auth_req_id} <- require_param(params, "auth_req_id"),
          {:ok, binding, token_type, pending_claim} <- resolve_sender_constraint(request),
-         redemption = redeem_ciba(request, auth_req_id, SenderConstraint.binding_jkt(binding)),
-         :ok <- commit_claim_for_polling_grant(config, redemption, pending_claim),
-         {:ok, grant} <- redemption,
-         {:ok, audience} <- resolve_code_resource(grant, params),
-         {:ok, scope} <- authorize_scope(config, client, grant.scope, audience),
-         :ok <- require_granted_scope_within_ceiling(scope, grant.scope),
-         {:ok, response} <-
-           mint(
-             request,
-             grant.subject,
-             scope,
-             token_type,
-             binding,
-             %{},
-             # RFC 8707 aud from the bound resource set; RFC 9470 acr/auth_time
-             # the CIBA approval recorded (on the Grant struct, not in claims).
-             audience_opts(audience) ++ ciba_auth_context_opts(grant)
-           ),
-         # CIBA Core §10.1: the token response carries an ID Token (no nonce -
-         # CIBA has none - and no c_hash - there is no authorization code).
-         {:ok, response} <- maybe_mint_ciba_id_token(request, grant, scope, response) do
-      issued = token_issued_event(request, grant.subject, scope, "ciba", token_type, binding)
-      # RFC 9470: fold the Grant's struct-level acr/auth_time into its `claims`
-      # so the shared refresh-issuance path (which reads them from `claims`)
-      # seeds the refresh family with the real authentication event. RFC 8707
-      # §2.2: the refresh family keeps the full approved resource set, as on
-      # the device grant; a token-request subset audiences only this token.
-      maybe_issue_refresh_token(
-        request,
-        ciba_refresh_grant(grant),
-        scope,
-        token_type,
-        binding,
-        response,
-        [issued],
-        "ciba"
-      )
+         {:ok, prepared} <-
+           prepare_polling_grant_refresh(request, :ciba, auth_req_id, {token_type, binding}, pending_claim) do
+      with_preissued_refresh(prepared, ciba_grant_error(:invalid_grant), fn ->
+        finish_ciba(request, auth_req_id, {token_type, binding}, pending_claim, prepared)
+      end)
     end
   end
 
@@ -587,6 +543,83 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   defp dispatch(%Request{grant_type: grant_type}) do
     {:error,
      error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}", reason: :unsupported_grant_type)}
+  end
+
+  defp finish_device_code(request, device_code, {token_type, binding} = sender, pending_claim, prepared) do
+    %{config: config} = request
+    redemption = redeem_device_code(request, device_code, SenderConstraint.binding_jkt(binding))
+
+    with :ok <- commit_claim_for_polling_grant(config, redemption, pending_claim),
+         {:ok, grant} <- redemption,
+         {:ok, audience, scope} <-
+           resolve_polling_grant_authorization(request, grant, prepared, device_grant_error(:invalid_grant)),
+         {:ok, response} <-
+           mint(
+             request,
+             grant.subject,
+             scope,
+             token_type,
+             binding,
+             %{},
+             # RFC 8707 aud from the bound resource set; RFC 9470 acr/auth_time
+             # the verification page recorded onto the approved code.
+             audience_opts(audience) ++ auth_context_opts(Callback.map_value(grant, :claims))
+           ) do
+      issued = token_issued_event(request, grant.subject, scope, "device_code", token_type, binding)
+
+      complete_polling_grant_refresh(
+        request,
+        grant,
+        scope,
+        sender,
+        response,
+        [issued],
+        "device_code",
+        prepared
+      )
+    end
+  end
+
+  defp finish_ciba(request, auth_req_id, {token_type, binding} = sender, pending_claim, prepared) do
+    %{config: config} = request
+    redemption = redeem_ciba(request, auth_req_id, SenderConstraint.binding_jkt(binding))
+
+    with :ok <- commit_claim_for_polling_grant(config, redemption, pending_claim),
+         {:ok, grant} <- redemption,
+         {:ok, audience, scope} <-
+           resolve_polling_grant_authorization(request, grant, prepared, ciba_grant_error(:invalid_grant)),
+         {:ok, response} <-
+           mint(
+             request,
+             grant.subject,
+             scope,
+             token_type,
+             binding,
+             %{},
+             # RFC 8707 aud from the bound resource set; RFC 9470 acr/auth_time
+             # the CIBA approval recorded (on the Grant struct, not in claims).
+             audience_opts(audience) ++ ciba_auth_context_opts(grant)
+           ),
+         # CIBA Core §10.1: the token response carries an ID Token (no nonce -
+         # CIBA has none - and no c_hash - there is no authorization code).
+         {:ok, response} <- maybe_mint_ciba_id_token(request, grant, scope, response) do
+      issued = token_issued_event(request, grant.subject, scope, "ciba", token_type, binding)
+      # RFC 9470: fold the Grant's struct-level acr/auth_time into its `claims`
+      # so the shared refresh-issuance path (which reads them from `claims`)
+      # seeds the refresh family with the real authentication event. RFC 8707
+      # §2.2: the refresh family keeps the full approved resource set, as on
+      # the device grant; a token-request subset audiences only this token.
+      complete_polling_grant_refresh(
+        request,
+        ciba_refresh_grant(grant),
+        scope,
+        sender,
+        response,
+        [issued],
+        "ciba",
+        prepared
+      )
+    end
   end
 
   defp dispatch_access_token_exchange(%Request{config: config, client: client, params: params} = request) do
@@ -728,6 +761,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   defp finish_authorization_code(request, code, grant, scope, audience, token_type, binding) do
     %{config: config} = request
+    credential_ids = code_credential_ids(config, grant, scope)
 
     with {:ok, response} <-
            mint(
@@ -737,7 +771,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
              token_type,
              binding,
              Map.merge(
-               access_token_claims(grant),
+               access_token_claims(grant, credential_ids),
                authorization_grant_id_claims(config, grant.family_id)
              ),
              # RFC 8707 §2.2: the access token's `aud` is the resource set the
@@ -753,11 +787,15 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
          {:ok, response} <- maybe_mint_id_token(request, grant, scope, code, response) do
       # OpenID4VCI 1.0 (2025-09-16) §6.2 / RFC 9396 §7: when the
       # code carried `openid_credential` credential_configuration_ids
-      # (`access_token_claims/1` already folded them into the minted access
-      # token above), echo the granted `authorization_details` on the token
-      # response. Omitted entirely for a plain authorization_code grant that
-      # carried none — this leaves every non-OID4VCI flow byte-identical.
-      response = maybe_echo_credential_authorization_details(response, grant)
+      # (`access_token_claims/2` already folded the effective filtered list into
+      # the minted access token above), echo the granted `authorization_details`
+      # on the token response. Omitted entirely for a plain authorization_code
+      # grant that carried none — this leaves every non-OID4VCI flow byte-identical.
+      response =
+        maybe_echo_credential_authorization_details(response, %{
+          claims: %{"credential_configuration_ids" => credential_ids}
+        })
+
       issued = token_issued_event(request, grant.subject, scope, "authorization_code", token_type, binding)
 
       # RFC 8707 §2.2: a token-request `resource` subset audiences only this
@@ -1113,15 +1151,51 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   # ── Grant-state delegation (Attesto core) ────────────────────────────────
 
-  # PKCE enforcement is challenge-based and belongs to the code, not the request:
-  # the authorization/PAR endpoint already requires a `code_challenge`
-  # (RequestPolicy.require_pkce?/2) for clients that must use PKCE, so the issued
-  # code carries one. `Attesto.AuthorizationCode.redeem/4` then requires a
-  # matching `code_verifier` and collapses a missing OR mismatched verifier to
-  # `invalid_grant` (RFC 7636 §4.6). So the verifier is passed through optionally
-  # rather than short-circuited here as `invalid_request`.
+  # Preserve an explicit empty `code_verifier` string so RFC 9700 §4.8.2
+  # refusal fires even when a client presents `code_verifier=""` against a code
+  # issued without a challenge. Non-string values fail closed with
+  # `invalid_grant`.
   defp fetch_code_verifier(_config, _client, params) do
-    {:ok, optional_param(params, "code_verifier")}
+    case Map.fetch(params, "code_verifier") do
+      :error -> {:ok, nil}
+      {:ok, nil} -> {:ok, nil}
+      {:ok, value} when is_binary(value) -> {:ok, value}
+      {:ok, _invalid} -> {:error, authorization_code_error(:pkce_failed)}
+    end
+  end
+
+  # Defense in depth against a host-written `Attesto.CodeStore` that drops
+  # `code_challenge` and returns `nil` on read: when `RequestPolicy.require_pkce?/2`
+  # (or `:none` client authentication) requires PKCE for this client/profile,
+  # refuse a live code whose stored challenge is missing or empty with
+  # `invalid_grant` before claiming the code or minting any token. Non-live
+  # records still reach `AuthorizationCode.redeem/4` so code-replay revocation
+  # remains active.
+  defp require_stored_pkce_challenge(%Request{config: config, client: client, client_auth_method: method}, code) do
+    if method == :none or RequestPolicy.require_pkce?(config, client) do
+      store = grant_store(config, :code_store)
+      Attesto.CodeStore.validate!(store)
+
+      case store.read(Attesto.Secret.hash(code)) do
+        {:ok, %{state: :live, data: %{code_challenge: challenge}}}
+        when is_binary(challenge) and challenge != "" ->
+          :ok
+
+        {:ok, %{state: :live, data: %{code_challenge: _missing_or_empty}}} ->
+          {:error, authorization_code_error(:pkce_failed)}
+
+        {:ok, _other_record} ->
+          :ok
+
+        :error ->
+          :ok
+
+        _invalid ->
+          raise RuntimeError, "#{inspect(store)}.read/1 violated its grant-store return contract"
+      end
+    else
+      :ok
+    end
   end
 
   # Commit the deferred DPoP replay claim, but only once the caller has been
@@ -1770,6 +1844,293 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # token.
   # The plaintext token is added to the RFC 6749 §5.1 body; only its hash is
   # persisted (see `Attesto.RefreshToken`).
+  # Pre-insert the refresh family for an approved device-code or CIBA grant
+  # before consuming the polling record, so no concurrent `Revocation.revoke/2`
+  # can slip between `delete_unconsumed/1` and `revoke_families/1`.
+  #
+  # Ordering against `Revocation.revoke/2` (which runs `delete_unconsumed` then
+  # `revoke_families`):
+  #
+  #   * Revocation runs before `consume`: the approved grant is deleted,
+  #     redemption fails with `invalid_grant`, and `with_preissued_refresh/3`
+  #     revokes the pre-inserted family.
+  #   * Revocation runs after `insert`: `revoke_families` finds and revokes the
+  #     family; if revocation lands before the response returns, the post-mint
+  #     liveness check refuses the token response too.
+  defp prepare_polling_grant_refresh(request, kind, raw_code, {_token_type, binding} = sender, pending_claim) do
+    case peek_approved_polling_grant(kind, request.config, raw_code, request, binding) do
+      :skip ->
+        {:ok, :none}
+
+      {:ok, candidate_grant} ->
+        prepare_candidate_polling_grant_refresh(request, kind, candidate_grant, sender, pending_claim)
+    end
+  end
+
+  defp prepare_candidate_polling_grant_refresh(request, kind, candidate_grant, sender, pending_claim) do
+    case authorize_polling_grant(request, candidate_grant, request.params) do
+      {:ok, audience, scope} ->
+        maybe_preissue_polling_refresh(request, kind, candidate_grant, audience, scope, sender)
+
+      {:error, auth_error} ->
+        with :ok <- SenderConstraint.commit_replay_claim(request.config, pending_claim) do
+          {:error, auth_error}
+        end
+    end
+  end
+
+  defp peek_approved_polling_grant(kind, config, raw_code, request, binding) do
+    hash = Attesto.Secret.hash(raw_code)
+
+    record =
+      case kind do
+        :device_code -> Config.device_code_store(config).get(hash)
+        :ciba -> Config.ciba_store(config).lookup(hash)
+      end
+
+    case record do
+      {:ok, entry} -> build_approved_polling_grant(kind, entry, request, binding)
+      _other -> :skip
+    end
+  end
+
+  defp build_approved_polling_grant(
+         kind,
+         %{status: :approved, expires_at: expires_at, data: data} = entry,
+         request,
+         binding
+       )
+       when is_integer(expires_at) and is_map(data) do
+    fields = extract_polling_grant_fields(entry, data)
+
+    if approved_polling_grant_valid?(kind, expires_at, data, fields, request, binding) do
+      {:ok, polling_grant_struct(kind, entry, fields)}
+    else
+      :skip
+    end
+  end
+
+  defp build_approved_polling_grant(_kind, _entry, _request, _binding), do: :skip
+
+  defp extract_polling_grant_fields(entry, data) do
+    %{
+      claims: Map.get(entry, :granted_claims) || %{},
+      client_id: Map.get(data, :client_id),
+      dpop_jkt: Map.get(data, :dpop_jkt),
+      resource: Map.get(data, :resource, []),
+      scope: Map.get(entry, :granted_scope) || Map.get(data, :scope, []),
+      subject: Map.get(entry, :subject)
+    }
+  end
+
+  defp approved_polling_grant_valid?(kind, expires_at, data, fields, request, binding) do
+    expires_at > Attesto.NumericDate.now([]) and
+      polling_delivery_allowed?(kind, data) and
+      polling_client_matches?(fields.client_id, request) and
+      polling_dpop_matches?(fields.dpop_jkt, binding) and
+      polling_grant_payload_valid?(fields)
+  end
+
+  defp polling_delivery_allowed?(:ciba, data), do: Map.get(data, :delivery_mode) != :push
+  defp polling_delivery_allowed?(_kind, _data), do: true
+
+  defp polling_client_matches?(client_id, request) do
+    non_empty_binary?(client_id) and client_id == token_client_id(request)
+  end
+
+  defp polling_dpop_matches?(nil, _binding), do: true
+
+  defp polling_dpop_matches?(jkt, binding) when is_binary(jkt) and jkt != "" do
+    SenderConstraint.binding_jkt(binding) == jkt
+  end
+
+  defp polling_dpop_matches?(_other, _binding), do: false
+
+  defp polling_grant_payload_valid?(%{subject: subject, scope: scope, resource: resource, claims: claims}) do
+    non_empty_binary?(subject) and string_list?(scope) and string_list?(resource) and is_map(claims)
+  end
+
+  defp non_empty_binary?(value), do: is_binary(value) and value != ""
+  defp string_list?(value), do: is_list(value) and Enum.all?(value, &is_binary/1)
+
+  defp polling_grant_struct(:device_code, _entry, fields) do
+    %Grant{
+      claims: fields.claims,
+      client_id: fields.client_id,
+      dpop_jkt: fields.dpop_jkt,
+      resource: fields.resource,
+      scope: fields.scope,
+      subject: fields.subject
+    }
+  end
+
+  defp polling_grant_struct(:ciba, entry, fields) do
+    %Attesto.CIBA.Grant{
+      acr: Map.get(entry, :acr),
+      auth_time: Map.get(entry, :auth_time),
+      claims: fields.claims,
+      client_id: fields.client_id,
+      dpop_jkt: fields.dpop_jkt,
+      resource: fields.resource,
+      scope: fields.scope,
+      subject: fields.subject
+    }
+  end
+
+  defp authorize_polling_grant(%Request{config: config, client: client}, grant, params) do
+    with {:ok, audience} <- resolve_code_resource(grant, params),
+         {:ok, scope} <- authorize_scope(config, client, grant.scope, audience),
+         :ok <- require_granted_scope_within_ceiling(scope, grant.scope) do
+      {:ok, audience, scope}
+    end
+  end
+
+  defp maybe_preissue_polling_refresh(request, kind, candidate_grant, audience, scope, sender) do
+    %{config: config, client: client} = request
+    refresh_store = grant_store(config, :refresh_store)
+
+    if refresh_store && issue_refresh_token?(config, client, scope) do
+      preissue_polling_refresh(request, kind, candidate_grant, audience, scope, sender, refresh_store)
+    else
+      {:ok, {:prepared_no_refresh, candidate_grant, audience, scope}}
+    end
+  end
+
+  defp preissue_polling_refresh(request, kind, candidate_grant, audience, scope, sender, refresh_store) do
+    %{config: config} = request
+    {grant_type, refresh_grant} = polling_refresh_source(kind, candidate_grant)
+    context = initial_refresh_context(request, refresh_grant, scope, refresh_grant.resource, sender, grant_type)
+
+    refresh_store
+    |> RefreshToken.issue(context,
+      ttl: config.refresh_token_ttl,
+      family_ttl: config.refresh_token_max_lifetime
+    )
+    |> handle_preissued_polling_refresh(candidate_grant, audience, scope, refresh_store)
+  end
+
+  defp polling_refresh_source(:device_code, candidate_grant), do: {"device_code", candidate_grant}
+  defp polling_refresh_source(:ciba, candidate_grant), do: {"ciba", ciba_refresh_grant(candidate_grant)}
+
+  defp handle_preissued_polling_refresh(
+         {:ok, %{token: token, family_id: family_id} = refresh},
+         candidate_grant,
+         audience,
+         scope,
+         refresh_store
+       )
+       when is_binary(token) and token != "" and is_binary(family_id) and family_id != "" do
+    {:ok, {:prepared_refresh, candidate_grant, audience, scope, refresh_store, refresh}}
+  end
+
+  defp handle_preissued_polling_refresh({:error, reason}, _candidate_grant, _audience, _scope, _refresh_store) do
+    Logger.error("refresh token issuance failed", reason: LogMetadata.term(reason))
+    {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
+  end
+
+  defp handle_preissued_polling_refresh({:ok, _invalid_result}, _candidate_grant, _audience, _scope, _refresh_store) do
+    Logger.error("refresh token issuance returned an invalid result")
+    {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
+  end
+
+  defp with_preissued_refresh(
+         {:prepared_refresh, _candidate, _audience, _scope, refresh_store, refresh},
+         grant_error,
+         fun
+       ) do
+    case fun.() do
+      {:ok, response, events} ->
+        verify_preissued_refresh_active(refresh_store, refresh, response, events, grant_error)
+
+      other ->
+        revoke_preissued_refresh_family(refresh_store, refresh.family_id)
+        other
+    end
+  rescue
+    exception ->
+      revoke_preissued_refresh_family(refresh_store, refresh.family_id)
+      reraise exception, __STACKTRACE__
+  catch
+    kind, reason ->
+      revoke_preissued_refresh_family(refresh_store, refresh.family_id)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  defp with_preissued_refresh(_prepared, _grant_error, fun), do: fun.()
+
+  defp verify_preissued_refresh_active(refresh_store, refresh, response, events, grant_error) do
+    case refresh_store.get(Attesto.Secret.hash(refresh.token)) do
+      {:ok, _record} ->
+        {:ok, response, events}
+
+      :error ->
+        {:error, grant_error}
+
+      _unexpected ->
+        revoke_preissued_refresh_family(refresh_store, refresh.family_id)
+        {:error, error(@error_invalid_request, "unable to issue token", reason: :token_issuance_failed)}
+    end
+  end
+
+  defp revoke_preissued_refresh_family(refresh_store, family_id) do
+    _ = refresh_store.revoke_family(family_id)
+    :ok
+  end
+
+  defp resolve_polling_grant_authorization(
+         _request,
+         grant,
+         {:prepared_refresh, candidate, audience, scope, _store, _refresh},
+         grant_error
+       ) do
+    if grant == candidate, do: {:ok, audience, scope}, else: {:error, grant_error}
+  end
+
+  defp resolve_polling_grant_authorization(
+         request,
+         grant,
+         {:prepared_no_refresh, candidate, audience, scope},
+         _grant_error
+       ) do
+    if grant == candidate, do: {:ok, audience, scope}, else: authorize_polling_grant(request, grant, request.params)
+  end
+
+  defp resolve_polling_grant_authorization(request, grant, :none, _grant_error) do
+    authorize_polling_grant(request, grant, request.params)
+  end
+
+  defp complete_polling_grant_refresh(
+         request,
+         grant,
+         scope,
+         {token_type, binding},
+         response,
+         events,
+         grant_type,
+         {:prepared_refresh, _candidate, _audience, _scope, _refresh_store, refresh}
+       ) do
+    response = put_refresh_response(response, refresh, request.config)
+    issued = refresh_issued_event(request, grant.subject, scope, grant_type, token_type, binding)
+    {:ok, response, events ++ [issued]}
+  end
+
+  defp complete_polling_grant_refresh(
+         _request,
+         _grant,
+         _scope,
+         _sender,
+         response,
+         events,
+         _grant_type,
+         {:prepared_no_refresh, _candidate, _audience, _prepared_scope}
+       ) do
+    {:ok, response, events}
+  end
+
+  defp complete_polling_grant_refresh(request, grant, scope, {token_type, binding}, response, events, grant_type, :none) do
+    maybe_issue_refresh_token(request, grant, scope, token_type, binding, response, events, grant_type)
+  end
+
   defp maybe_issue_refresh_token(request, grant, scope, token_type, binding, response, events, grant_type) do
     %{config: config, client: client} = request
 
@@ -2736,16 +3097,16 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # unchanged for a wallet that used the ordinary authorization_code flow. A
   # code that carried none (every non-OID4VCI authorization_code grant) adds
   # no such claim.
-  defp access_token_claims(grant) do
-    case Callback.map_value(grant, :claims) do
-      claims when is_map(claims) ->
-        %{}
-        |> MapParams.put_optional("claims", requested_userinfo_claims(claims))
-        |> MapParams.put_optional("credential_configuration_ids", credential_configuration_ids(claims))
+  defp access_token_claims(grant, credential_ids) do
+    claims =
+      case Callback.map_value(grant, :claims) do
+        map when is_map(map) -> map
+        _ -> %{}
+      end
 
-      _ ->
-        %{}
-    end
+    %{}
+    |> MapParams.put_optional("claims", requested_userinfo_claims(claims))
+    |> MapParams.put_optional("credential_configuration_ids", credential_ids)
   end
 
   defp requested_userinfo_claims(claims) do
@@ -2819,28 +3180,29 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # must remove its credential without erasing an explicitly authorized RAR ID.
   # The reserved origin fields stay in grant storage, never in access tokens.
   defp put_refresh_credential_authorization(context, config, grant, scope) do
+    case resolve_grant_credential_authorization(config, grant, scope) do
+      :none -> context
+      {:ok, _effective, claims} -> Map.update(context, :claims, claims, &Map.merge(&1, claims))
+    end
+  end
+
+  defp code_credential_ids(config, grant, scope) do
+    case resolve_grant_credential_authorization(config, grant, scope) do
+      {:ok, [_ | _] = effective, _claims} -> effective
+      _ -> nil
+    end
+  end
+
+  defp resolve_grant_credential_authorization(config, grant, scope) do
     supported = Config.credential_configurations_supported(config) || %{}
-    ids = valid_credential_ids(Map.get(grant.claims, "credential_configuration_ids"))
-    ids = Enum.filter(ids, &Map.has_key?(supported, &1))
+    grant_claims = Callback.map_value(grant, :claims)
+    ids = supported_grant_credential_ids(grant_claims, supported)
 
     if ids == [] do
-      context
+      :none
     else
-      bindings =
-        for id <- ids,
-            configuration = Map.fetch!(supported, id),
-            bound_scope = Map.get(configuration, :scope) || Map.get(configuration, "scope"),
-            is_binary(bound_scope) and bound_scope != "" and bound_scope in grant.scope,
-            into: %{},
-            do: {id, bound_scope}
-
-      # Older codes lacked origin metadata. Keep their scope-backed IDs tied to
-      # the original scope; other configured IDs were explicit grant rights.
-      explicit =
-        case Map.fetch(grant.claims, @credential_details_ids_claim) do
-          {:ok, values} -> valid_credential_ids(values) |> Enum.filter(&(&1 in ids))
-          :error -> ids -- Map.keys(bindings)
-        end
+      bindings = grant_credential_scope_bindings(ids, supported, grant.scope)
+      explicit = grant_explicit_credential_ids(grant_claims, ids, bindings)
 
       claims = %{
         "credential_configuration_ids" => ids,
@@ -2850,8 +3212,34 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
       # Preserve only rights still authorized by token-endpoint scope policy.
       effective = refresh_credential_ids(config, %{claims: claims}, scope)
-      claims = Map.put(claims, "credential_configuration_ids", effective)
-      Map.update(context, :claims, claims, &Map.merge(&1, claims))
+      {:ok, effective, Map.put(claims, "credential_configuration_ids", effective)}
+    end
+  end
+
+  defp supported_grant_credential_ids(grant_claims, supported) when is_map(grant_claims) do
+    grant_claims
+    |> Map.get("credential_configuration_ids")
+    |> valid_credential_ids()
+    |> Enum.filter(&Map.has_key?(supported, &1))
+  end
+
+  defp supported_grant_credential_ids(_grant_claims, _supported), do: []
+
+  defp grant_credential_scope_bindings(ids, supported, grant_scope) do
+    for id <- ids,
+        configuration = Map.fetch!(supported, id),
+        bound_scope = Map.get(configuration, :scope) || Map.get(configuration, "scope"),
+        is_binary(bound_scope) and bound_scope != "" and bound_scope in grant_scope,
+        into: %{},
+        do: {id, bound_scope}
+  end
+
+  # Older codes lacked origin metadata. Keep their scope-backed IDs tied to
+  # the original scope; other configured IDs were explicit grant rights.
+  defp grant_explicit_credential_ids(grant_claims, ids, bindings) do
+    case Map.fetch(grant_claims, @credential_details_ids_claim) do
+      {:ok, values} -> values |> valid_credential_ids() |> Enum.filter(&(&1 in ids))
+      :error -> ids -- Map.keys(bindings)
     end
   end
 

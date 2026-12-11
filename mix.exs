@@ -22,10 +22,10 @@ defmodule AttestoPhoenix.MixProject do
   alias AttestoPhoenix.Store.PAR.ETS
   alias AttestoPhoenix.Store.Sweeper
 
-  @version "5.3.0"
+  @version "5.4.0"
   @url "https://github.com/XukuLLC/attesto_phoenix"
   @maintainers ["Neil Berkman"]
-  @attesto_requirement ">= 2.37.0 and < 3.0.0"
+  @attesto_requirement ">= 2.39.0 and < 3.0.0"
   @hex_package_tasks ["hex.build", "hex.publish"]
 
   def project do
@@ -143,6 +143,12 @@ defmodule AttestoPhoenix.MixProject do
       # Plug behaviours for the protected-resource plugs (also a Phoenix
       # transitive dependency).
       {:plug, ">= 1.20.4 and < 2.0.0"},
+      # Called directly for the interaction view token and the refresh
+      # successor ciphertext, and otherwise resolved only through plug and
+      # phoenix, whose requirements admit 2.2.0. Releases before 2.2.1 raise
+      # on a non-binary token with the derived key among the arguments in the
+      # stack trace (CVE-2026-105963).
+      {:plug_crypto, ">= 2.2.1 and < 3.0.0"},
       # `mix attesto_phoenix.install` (Mix.Tasks.AttestoPhoenix.Install) is an
       # upgrade-aware Igniter installer: it inspects the host's config and router
       # and applies idempotent patches. Declared `optional: true` so the runtime

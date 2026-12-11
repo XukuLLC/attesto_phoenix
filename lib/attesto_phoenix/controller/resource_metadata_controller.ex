@@ -11,7 +11,10 @@ defmodule AttestoPhoenix.Controller.ResourceMetadataController do
     if conn.halted do
       conn
     else
-      conn |> AttestoPhoenix.Controller.validate_request!(__MODULE__) |> super(options)
+      case AttestoPhoenix.Controller.validate_request!(conn, __MODULE__, cors: cors_opts(conn)) do
+        %Plug.Conn{halted: true} = conn -> conn
+        conn -> super(conn, options)
+      end
     end
   end
 
