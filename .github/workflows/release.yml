@@ -4,7 +4,8 @@
 # this workflow file and the `release` environment. With no Hex key set,
 # `mix hex.publish` exchanges the job's GitHub OIDC token for a token that can
 # only publish this package. The package has staged publishing enabled, so the
-# release waits on hex.pm until an owner approves it with a 2FA code.
+# release waits on hex.pm until an owner approves it with a 2FA code; this job
+# ends once the release is staged.
 #
 # The `release` environment on GitHub accepts only tags matching `v*`, so a
 # branch or a pull request cannot obtain the token.
@@ -26,7 +27,7 @@ jobs:
     name: Publish to Hex
     runs-on: ubuntu-latest
     environment: release
-    timeout-minutes: 60
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -97,4 +98,4 @@ jobs:
         run: mix compile --warnings-as-errors
 
       - name: Publish the package and docs
-        run: mix hex.publish --yes --wait
+        run: mix hex.publish --yes
