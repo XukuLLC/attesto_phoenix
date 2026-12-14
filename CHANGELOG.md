@@ -6,7 +6,7 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
-## Unreleased
+## [5.4.1] - 2026-12-14
 
 ### Security
 
