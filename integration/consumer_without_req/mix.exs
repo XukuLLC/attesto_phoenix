@@ -18,7 +18,7 @@ defmodule AttestoPhoenix.ConsumerWithoutReq.MixProject do
       attesto_dep(),
       {:idna, "== 8.0.0"},
       {:phoenix, "== 1.7.26", override: true},
-      {:plug, "== 1.20.4", override: true},
+      {:plug, "== 1.20.6", override: true},
       {:telemetry, "== 1.0.0", override: true}
     ]
   end

@@ -6,6 +6,21 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## Unreleased
+
+### Security
+
+- Requires Phoenix `~> 1.7.26 or >= 1.8.19 and < 2.0.0` (was `>= 1.8.18` on the
+  1.8 line). Phoenix 1.8.19 raises on standalone dot segments in path parameters
+  and restores JavaScript assets missing from the 1.8.18 package.
+- Requires `plug >= 1.20.6 and < 2.0.0` (was `>= 1.20.4`) for the Plug 1.20.5
+  query, JSON and multipart parser limits (CVE-2026-130409, CVE-2026-135639).
+- Requires optional `mint >= 1.12.0 and < 2.0.0` (was `>= 1.10.2`). Mint 1.12.0
+  fixes EEF-CVE-2026-144982, where a trust store holding a server's own
+  end-entity certificate let the holder of that certificate's key pass for any
+  hostname, and five client resource-exhaustion advisories (EEF-CVE-2026-134902,
+  -140329, -142018, -143856, -144881).
+
 ## [5.4.0] - 2026-12-10
 
 Requires `attesto >= 2.39.0 and < 3.0.0`.
