@@ -19,6 +19,13 @@ defaults in a minor release.
   time; an application that uses the bundled Ecto stores picks its own driver
   version and should leave 0.23.0.
 
+### Behavior change
+
+- PAR previously accepted a form `client_id` that differed from the authenticated
+  client when a valid signed request object supplied the correct ID. PAR now
+  rejects that mismatch with `invalid_request` (RFC 9126 §§2.1 and 3, reported
+  erratum 9388).
+
 ### Changed
 
 - Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0

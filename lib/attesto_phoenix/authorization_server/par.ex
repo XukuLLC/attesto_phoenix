@@ -124,9 +124,10 @@ defmodule AttestoPhoenix.AuthorizationServer.PAR do
     # (RFC 9101 §6.3) before DPoP reconciliation: a signed `dpop_jkt` must be the
     # value the presented proof is checked against, never an unsigned body value.
     with :ok <- reject_request_uri(params),
-         {:ok, params} <- verify_request_object(config, client, bound_client_id, params),
+         {:ok, resolved_params} <- verify_request_object(config, client, bound_client_id, params),
          :ok <- require_matching_client_id(params, bound_client_id),
-         params = put_resolved_client_id(params, bound_client_id),
+         :ok <- require_matching_client_id(resolved_params, bound_client_id),
+         params = put_resolved_client_id(resolved_params, bound_client_id),
          :ok <- validate_pushed_request(config, client, params),
          {:ok, dpop_jkt} <- verify_dpop_binding(config, dpop_input, params) do
       stored =
@@ -269,8 +270,8 @@ defmodule AttestoPhoenix.AuthorizationServer.PAR do
   # registered set. That is a confused deputy, and it is reachable whenever a
   # host exposes no `:client_id` callback. Refuse it outright.
   #
-  # Checked on the EFFECTIVE parameters, after any signed request object has
-  # been merged, so a `client_id` carried only inside the object is covered too.
+  # Check both the outer form (RFC 9126 §3, reported erratum 9388) and the
+  # effective parameters so either location can carry the client identifier.
   # An absent `client_id` is left alone: `put_resolved_client_id/2` then supplies
   # the authenticated one before the request is validated, so a client that
   # identifies itself only through client authentication can push.
