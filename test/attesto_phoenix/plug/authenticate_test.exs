@@ -144,6 +144,32 @@ defmodule AttestoPhoenix.Plug.AuthenticateTest do
     assert_receive {:event, %AttestoPhoenix.Event{name: :auth_succeeded, subject: @subject}}
   end
 
+  test "Bearer and DPoP pass non-token68 credentials to token verification", %{config: config} do
+    start_supervised!({ReplayCache, single_node?: true})
+    url = @issuer <> "/reports"
+    credential = "token with spaces"
+    proof = DPoP.proof(DPoP.generate_key(), "GET", url, access_token: credential)
+
+    verify = fn _config, token, _opts ->
+      send(self(), {:verify_token, token})
+      {:error, :invalid_token}
+    end
+
+    bearer = conn(:get, url) |> put_req_header("authorization", "Bearer " <> credential)
+
+    dpop =
+      :get
+      |> conn(url)
+      |> put_req_header("authorization", "DPoP " <> credential)
+      |> put_req_header("dpop", proof)
+
+    for request <- [bearer, dpop] do
+      assert %{status: 401} = Authenticate.call(request, Authenticate.init(config: config))
+      assert %{status: 401} = Authenticate.call(request, Authenticate.init(config: config, verify: verify))
+      assert_receive {:verify_token, ^credential}
+    end
+  end
+
   test "an AS-wide DPoP requirement rejects Bearer presentation at protected resources", %{
     config: config
   } do
