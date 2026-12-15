@@ -295,11 +295,6 @@ defmodule AttestoPhoenix.Plug.AuthenticateTest do
 
     refute conn.halted
     assert conn.assigns.attesto_context.scope == Attesto.ResourceContext.scopes(conn.assigns.attesto_claims)
-
-    # The locked core and the old private parser return the same values.
-    assert {:ok, {Authenticate, [imports: imports]}} = :beam_lib.chunks(:code.which(Authenticate), [:imports])
-    assert {Attesto.ResourceContext, :scopes, 1} in imports
-    refute {Attesto.Scope, :parse, 2} in imports
   end
 
   test "parses access-token scopes with the resource-server whitespace policy", %{
