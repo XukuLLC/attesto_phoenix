@@ -2,7 +2,7 @@ defmodule AttestoPhoenix.ClientIdMetadata.ResolverTest do
   @moduledoc """
   Tests for the Client ID Metadata Document resolver
   (`AttestoPhoenix.ClientIdMetadata.Resolver`,
-  `draft-ietf-oauth-client-id-metadata-document-01`).
+  `draft-ietf-oauth-client-id-metadata-document-03`).
 
   The resolver is the orchestrator; its collaborators are stubbed so the wiring
   is exercised in isolation: a STUB fetcher returns a canned valid/invalid body

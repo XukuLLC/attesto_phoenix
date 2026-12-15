@@ -534,12 +534,22 @@ defmodule AttestoPhoenix.Controller.RegistrationControllerTest do
             %{
               "grant_types" => ["authorization_code"],
               "application_type" => "web",
+              "redirect_uris" => ["http://127.0.0.1:43127/cb"]
+            },
+            %{
+              "grant_types" => ["authorization_code"],
+              "application_type" => "web",
               "redirect_uris" => ["http://client.example/cb"]
             },
             %{
               "grant_types" => ["authorization_code"],
               "application_type" => "native",
               "redirect_uris" => ["http://client.example/cb"]
+            },
+            %{
+              "grant_types" => ["authorization_code"],
+              "application_type" => "native",
+              "redirect_uris" => ["http://192.0.2.5:43127/cb"]
             },
             %{
               "grant_types" => ["authorization_code"],

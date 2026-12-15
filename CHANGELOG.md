@@ -6,6 +6,38 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## Unreleased
+
+### Security
+
+- The development and test dependency on Postgrex now requires `>= 0.23.1`
+  (was `>= 0.22.4`), and the lock moves to 0.23.1. Postgrex 0.23.0, which added
+  SCRAM-SHA-256-PLUS, accepted `AuthenticationOk` from a server that had started
+  that exchange and never sent its final message, so `channel_binding: :require`
+  did not hold the server to proving it knew the password (CVE-2026-151446).
+  Hex has retired 0.23.0. The package does not depend on Postgrex at run
+  time; an application that uses the bundled Ecto stores picks its own driver
+  version and should leave 0.23.0.
+
+### Behavior change
+
+- PAR previously accepted a form `client_id` that differed from the authenticated
+  client when a valid signed request object supplied the correct ID. PAR now
+  rejects that mismatch with `invalid_request` (RFC 9126 §§2.1 and 3, reported
+  erratum 9388).
+
+### Changed
+
+- Phoenix authentication and UserInfo read the verified access token scope
+  claim through `Attesto.ResourceContext.scopes/1` (RFC 9068 §2.2.3), so it
+  follows the core library’s parsing. Behavior is unchanged on attesto 2.39.x.
+
+- Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
+  raised a `MatchError` on every HTTPS connection that used the default trust
+  store when the operating system's store held a certificate OTP cannot decode
+  as a plain certificate, as the macOS System keychain can; 1.12.1 leaves such
+  certificates out of the trust anchors.
+
 ## [5.4.1] - 2026-12-14
 
 ### Security

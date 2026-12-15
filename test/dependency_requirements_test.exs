@@ -112,8 +112,9 @@ defmodule AttestoPhoenix.DependencyRequirementsTest do
     end
 
     {:postgrex, requirement, _opts} = dependency!(:postgrex)
-    assert Version.match?("0.22.4", requirement)
-    refute Version.match?("0.22.3", requirement)
+    assert Version.match?("0.23.1", requirement)
+    refute Version.match?("0.23.0", requirement)
+    refute Version.match?("0.22.4", requirement)
   end
 
   test "explicit source path selects a validated checkout" do

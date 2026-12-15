@@ -70,7 +70,7 @@ defmodule AttestoPhoenix.Plug.Authenticate do
   import Plug.Conn
 
   alias Attesto.Plug.OAuthError
-  alias Attesto.Scope
+  alias Attesto.ResourceContext
   alias AttestoPhoenix.{Callback, Config, DenialAudit, Event, ProtectedResource}
   alias AttestoPhoenix.Plug.CORS
 
@@ -223,16 +223,12 @@ defmodule AttestoPhoenix.Plug.Authenticate do
     %{
       subject: claims["sub"],
       client_id: claims["client_id"],
-      scope: scope(claims),
+      scope: ResourceContext.scopes(claims),
       claims: claims,
       cnf: Map.get(claims, "cnf"),
       principal: principal
     }
   end
-
-  defp scope(%{"scope" => scope}) when is_binary(scope), do: Scope.parse(scope, whitespace: :ascii_whitespace)
-
-  defp scope(_claims), do: []
 
   defp core_overrides(opts) do
     Keyword.drop(opts, [:config, :otp_app, :claims_key, :principal_key, :context_key, :cors_origins])

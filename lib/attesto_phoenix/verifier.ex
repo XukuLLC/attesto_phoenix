@@ -151,8 +151,11 @@ defmodule AttestoPhoenix.Verifier do
   and `response_uri`, the session-specific URL to which the page posts
   `DigitalCredential.data`. GET `request_uri` returns the same descriptor.
   The signed request records `dc_api.jwt` and the configured `expected_origins`
-  (§A.2); it contains neither `state` nor `response_uri`. The origin is not a
-  per-request attribute. Plain `dc_api` is unsupported (HAIP 1.0 §5.2).
+  (§A.2); it contains neither `state` nor `response_uri`. The configured origin
+  belongs to the document that calls `navigator.credentials.get`, including
+  the embedded document when the call is made from a cross-origin iframe.
+  The encrypted mode follows HAIP 1.0 §5.2 and the request and response
+  validation rules in the [W3C Digital Credentials API Working Draft §§6.5 and 6.6](https://www.w3.org/TR/2026/WD-digital-credentials-20261204/#validate-request-data).
 
   Hosts bind creation, submission, and result consumption to their browser
   session and enforce CSRF protection on browser actions.

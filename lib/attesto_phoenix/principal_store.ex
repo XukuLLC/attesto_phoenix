@@ -134,7 +134,7 @@ defmodule AttestoPhoenix.PrincipalStore do
   @doc """
   Map a validated Identity Assertion JWT Authorization Grant (ID-JAG) to a local
   subject for the `urn:ietf:params:oauth:grant-type:jwt-bearer` grant
-  (`draft-ietf-oauth-identity-assertion-authz-grant-04`).
+  (`draft-ietf-oauth-identity-assertion-authz-grant-06`).
 
   Receives the string-keyed, already-verified assertion claims after sender
   binding, resource, scope, and host policy have passed. The signature, trusted

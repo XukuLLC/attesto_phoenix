@@ -18,7 +18,7 @@ defmodule AttestoPhoenix.AuthorizationServer.PARTest do
 
   alias AttestoPhoenix.AuthorizationServer.PAR
   alias AttestoPhoenix.AuthorizationServer.PAR.Request
-  alias AttestoPhoenix.{Config, OAuthError}
+  alias AttestoPhoenix.{ClientAuthentication, Config, OAuthError}
 
   @htu "https://issuer.example/oauth/par"
   @htm "POST"
@@ -148,6 +148,81 @@ defmodule AttestoPhoenix.AuthorizationServer.PARTest do
       "code_challenge" => "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
       "code_challenge_method" => "S256"
     }
+  end
+
+  describe "signed pushes authenticated with private_key_jwt" do
+    setup do
+      key = JOSE.JWK.generate_key({:ec, "P-256"})
+      {_, public_key} = JOSE.JWK.to_public_map(key)
+
+      config =
+        config(
+          load_client: fn client_id when client_id == @client.id -> {:ok, @client} end,
+          client_auth_method: fn _client -> :private_key_jwt end,
+          client_jwks: fn _client -> %{"keys" => [public_key]} end
+        )
+
+      now = System.system_time(:second)
+
+      assertion =
+        sign_par_jwt(key, %{
+          "iss" => @client.id,
+          "sub" => @client.id,
+          "aud" => config.issuer,
+          "iat" => now,
+          "exp" => now + 60,
+          "jti" => Attesto.Secret.generate(16)
+        })
+
+      params = %{
+        "client_assertion_type" => Attesto.ClientAssertion.assertion_type(),
+        "client_assertion" => assertion
+      }
+
+      {:ok, config: config, key: key, params: params}
+    end
+
+    test "accepts a matching top-level client_id", %{config: config, key: key, params: params} do
+      params = Map.put(params, "client_id", @client.id)
+
+      assert {:ok, %{request_uri: uri}} = push_signed(config, key, params, @client.id)
+      assert {:ok, %{"client_id" => "confidential-1"}, 45} = Store.lookup(uri)
+    end
+
+    test "accepts an omitted top-level client_id", %{config: config, key: key, params: params} do
+      assert {:ok, %{request_uri: uri}} = push_signed(config, key, params, @client.id)
+      assert {:ok, stored, 45} = Store.lookup(uri)
+      assert stored["client_id"] == @client.id
+      refute Map.has_key?(stored, "client_assertion")
+    end
+
+    test "rejects a mismatched top-level client_id", %{config: config, key: key, params: params} do
+      params = Map.put(params, "client_id", "other-client")
+
+      assert {:error, %OAuthError{error: :invalid_request}} = push_signed(config, key, params, @client.id)
+    end
+
+    test "rejects a mismatched signed client_id", %{config: config, key: key, params: params} do
+      params = Map.put(params, "client_id", @client.id)
+
+      assert {:error, %OAuthError{error: :invalid_request_object}} = push_signed(config, key, params, "other-client")
+    end
+  end
+
+  defp push_signed(config, key, params, signed_client_id) do
+    claims = Map.merge(base_params(), %{"iss" => @client.id, "aud" => config.issuer, "client_id" => signed_client_id})
+    params = Map.put(params, "request", sign_par_jwt(key, claims))
+    policy = ClientAuthentication.Policy.for_endpoint(config, :par)
+
+    assert {:ok, %ClientAuthentication.Result{client_id: client_id, client: client, method: :private_key_jwt}} =
+             ClientAuthentication.authenticate([], params, config, policy)
+
+    PAR.store(config, request(client: client, client_id: client_id, params: params))
+  end
+
+  defp sign_par_jwt(key, claims) do
+    {_, jwt} = key |> JOSE.JWT.sign(%{"alg" => "ES256"}, claims) |> JOSE.JWS.compact()
+    jwt
   end
 
   # A valid DPoP proof (RFC 9449 §4.2) bound to @htu/@htm; the matching `jkt`

@@ -1852,22 +1852,26 @@ verifier_accepted_algs: ["ES256", "ES384", "ES512"] # optional issuer policy
 `presentation_response_mode` still defaults to `"direct_post"`. A host can
 instead select `response_mode: "dc_api.jwt"` on an individual
 `Verifier.create_presentation_request/2` call. The origin must already be
-configured in either case. Plain `dc_api` is rejected: [HAIP 1.0
-§5.2](https://openid.net/specs/openid4vc-high-assurance-interoperability-profile-1_0-final.html#section-5.2)
-says a verifier “MUST use the Response Mode `dc_api.jwt`”. There is no plaintext
-DC API fallback.
+configured in either case. HAIP requires `dc_api.jwt`, and the W3C Working
+Draft specifies the corresponding request and response validation rules.
+[HAIP 1.0 §5.2](https://openid.net/specs/openid4vc-high-assurance-interoperability-profile-1_0-final.html#section-5.2),
+[W3C Digital Credentials API Working Draft §6.5](https://www.w3.org/TR/2026/WD-digital-credentials-20261204/#validate-request-data),
+[§6.6](https://www.w3.org/TR/2026/WD-digital-credentials-20261204/#validate-response-data).
 
 Signed requests keep the host's verifier identity and signing key. For HAIP's
 `x509_hash` identity ([§5](https://openid.net/specs/openid4vc-high-assurance-interoperability-profile-1_0-final.html#section-5)),
 configure `verifier_client_id_scheme: "x509_hash"` and the verifier's leaf-first
 DER `verifier_x5c` chain matching that key.
 
-The origin is validated at boot as an exact HTTPS origin, including a
-non-default port if needed. Paths, trailing slashes, credentials, queries,
-fragments, and explicit port 443 are refused. Never construct this setting
-from `Origin`, `Host`, forwarded headers, parameters, or wallet data. For
-multiple page origins, use one separately validated Config per origin, chosen
-by trusted host configuration. Each session binds to one origin.
+Set `:verifier_dc_api_origin` to the origin of the document that calls
+`navigator.credentials.get`. For a cross-origin iframe, use the embedded
+document's origin. The origin is validated at boot as an exact HTTPS origin,
+including a non-default port if needed. Paths, trailing slashes, credentials,
+queries, fragments, and explicit port 443 are refused. Never construct this
+setting from `Origin`, `Host`, forwarded headers, parameters, or wallet data.
+For multiple page origins, use one separately validated Config per origin,
+chosen by trusted host configuration. Each session binds to one origin.
+[W3C Digital Credentials API Working Draft, document origin](https://www.w3.org/TR/2026/WD-digital-credentials-20261204/#dfn-document-origin).
 
 [OpenID4VP 1.0 §A.2](https://openid.net/specs/openid-4-verifiable-presentations-1_0-final.html#section-a.2)
 defines signed-request `expected_origins` as “A non-empty array of strings”.

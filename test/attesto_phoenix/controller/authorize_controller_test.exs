@@ -601,7 +601,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeControllerTest do
     end
   end
 
-  # ── Client ID Metadata Documents - CIMD (draft-ietf-oauth-client-id-metadata-document-01) ──
+  # ── Client ID Metadata Documents - CIMD (draft-ietf-oauth-client-id-metadata-document-03) ──
   #
   # The authorization endpoint resolves a CIMD `client_id` URL through the
   # configured fetcher + cache instead of the host `:load_client` registry. A

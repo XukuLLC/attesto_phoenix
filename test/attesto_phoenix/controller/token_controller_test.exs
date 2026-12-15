@@ -67,6 +67,26 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
     def verification_pems, do: [signing_pem()]
   end
 
+  defmodule ExternalAccessTokenSigner do
+    @moduledoc false
+    @behaviour Attesto.Keystore
+    @behaviour Attesto.Signer
+
+    @impl true
+    def signing_jwk, do: Keystore.signing_pem() |> Attesto.Key.jwk() |> JOSE.JWK.to_public()
+
+    @impl true
+    def verification_jwks, do: [signing_jwk()]
+
+    @impl true
+    def sign(input, "RS256") do
+      {_, private_key} = Keystore.signing_pem() |> Attesto.Key.jwk() |> JOSE.JWK.to_key()
+      signature = :public_key.sign(input, :sha256, private_key)
+      send(self(), {:signed_access_token, input, signature})
+      {:ok, signature}
+    end
+  end
+
   # A logout session store that forwards each recorded entry to the test
   # process, so a test can assert exactly what the token endpoint recorded at
   # ID-Token mint (Back-Channel Logout 1.0 §2 / Front-Channel Logout 1.0 §3).
@@ -1098,6 +1118,27 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
       assert is_binary(body(conn)["access_token"])
       assert body(conn)["token_type"] == "Bearer"
       assert body(conn)["scope"] == "read"
+    end
+
+    test "compact access tokens use token68 with a host-provided signer and claims" do
+      enable_minting()
+      custom_value = "host claim with spaces and punctuation /?"
+
+      put_config(
+        access_token_keystore: ExternalAccessTokenSigner,
+        build_principal: fn _client, subject, scope ->
+          %{kind: "client", sub: ensure_sub(subject), scopes: scope, claims: %{"label" => custom_value}}
+        end
+      )
+
+      conn = post_token(client_credentials_params())
+
+      assert conn.status == 200, conn.resp_body
+      token = body(conn)["access_token"]
+      assert token =~ ~r{\A[A-Za-z0-9._~+/-]+=*\z}
+      assert_receive {:signed_access_token, input, signature}
+      assert token == input <> "." <> Base.url_encode64(signature, padding: false)
+      assert peek_claims(token)["label"] == custom_value
     end
 
     test "the authenticated request id becomes client_id without a host callback or builder claim" do
@@ -3685,7 +3726,7 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
     end
   end
 
-  # ── Client ID Metadata Documents - CIMD (draft-ietf-oauth-client-id-metadata-document-01) ──
+  # ── Client ID Metadata Documents - CIMD (draft-ietf-oauth-client-id-metadata-document-03) ──
   #
   # The token endpoint resolves a CIMD `client_id` URL through the configured
   # fetcher + cache (a STUB fetcher serving a canned document, the per-node ETS
