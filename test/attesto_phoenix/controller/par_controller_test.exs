@@ -457,7 +457,7 @@ defmodule AttestoPhoenix.Controller.PARControllerTest do
     assert JSON.decode!(conn.resp_body)["error"] == "invalid_client"
   end
 
-  # CIMD (draft-ietf-oauth-client-id-metadata-document-01): a CIMD client may
+  # CIMD (draft-ietf-oauth-client-id-metadata-document-03): a CIMD client may
   # push an authorization request using the method declared by its metadata.
   # This case uses private_key_jwt. The pushed request is validated against the
   # document's own `redirect_uris` (RFC 9700), not the host

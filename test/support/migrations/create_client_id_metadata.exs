@@ -1,7 +1,7 @@
 defmodule AttestoPhoenix.TestRepo.Migrations.CreateClientIdMetadata do
   @moduledoc """
   Test-suite migration for the Client ID Metadata Document cache table
-  (`draft-ietf-oauth-client-id-metadata-document-01`).
+  (`draft-ietf-oauth-client-id-metadata-document-03`).
 
   Mirrors the table a host application would generate via the migration task.
   The CIMD `client_id` URL is the primary key, so the cache lookup (`get/1`)

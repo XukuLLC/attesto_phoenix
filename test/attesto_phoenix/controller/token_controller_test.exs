@@ -3726,7 +3726,7 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
     end
   end
 
-  # ── Client ID Metadata Documents - CIMD (draft-ietf-oauth-client-id-metadata-document-01) ──
+  # ── Client ID Metadata Documents - CIMD (draft-ietf-oauth-client-id-metadata-document-03) ──
   #
   # The token endpoint resolves a CIMD `client_id` URL through the configured
   # fetcher + cache (a STUB fetcher serving a canned document, the per-node ETS
