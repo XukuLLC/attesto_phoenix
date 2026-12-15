@@ -2,6 +2,7 @@ defmodule AttestoPhoenix.ClientIdMetadata.JWKSResolver do
   @moduledoc false
 
   alias Attesto.ClientIdMetadata, as: Core
+  alias AttestoPhoenix.ClientIdMetadata
   alias AttestoPhoenix.ClientIdMetadata.{Cache, FlowControl, HostPolicy, Resolver}
 
   require Logger
@@ -92,6 +93,7 @@ defmodule AttestoPhoenix.ClientIdMetadata.JWKSResolver do
   defp fetch_and_cache(fetcher, cache, metadata, uri, entry, opts) do
     with {:ok, %{body: body} = response} <- fetcher.fetch(uri, opts),
          {:ok, keys} <- Attesto.StrictJSON.decode(body),
+         keys = ClientIdMetadata.drop_non_jwk_entries(keys),
          :ok <- Core.validate_public_jwks(keys) do
       cache_keys(cache, metadata, uri, keys, entry, Map.get(response, :cache_control, []), opts)
       {:ok, keys}
