@@ -393,39 +393,10 @@ defmodule AttestoPhoenix.Controller.PARControllerTest do
     assert conn.status == 201, conn.resp_body
   end
 
-  @tag registered_auth_method: :private_key_jwt
-  test "unusable client JWKS entries cannot be selected by either JWT" do
-    key = JOSE.JWK.generate_key({:ec, "P-256"})
-    put_config(client_jwks: fn _client -> mixed_jwks(key) end)
-    request = signed_request_object(key, @client.id, request_claims())
-
-    for kid <- ["unknown-kty", "unknown-akp-alg", "malformed"] do
-      bad_assertion = client_assertion(key, @client.id, %{}, "ES256", kid)
-      conn = push_private_key_request(@client.id, bad_assertion, request)
-      assert JSON.decode!(conn.resp_body)["error"] == "invalid_client"
-
-      bad_request = signed_request_object(key, @client.id, request_claims(), %{"kid" => kid})
-      conn = push_private_key_request(@client.id, client_assertion(key, @client.id), bad_request)
-      assert JSON.decode!(conn.resp_body)["error"] == "invalid_request_object"
-    end
-
-    assert PARStore.count() == 0
-  end
-
   for source <- ["jwks", "jwks_uri"] do
     test "uses the usable CIMD signing key from #{source}" do
-      client_id = "https://app.example/clients/par-mixed-#{System.unique_integer([:positive])}.json"
       key = JOSE.JWK.generate_key({:ec, "P-256"})
-      jwks = Map.update!(mixed_jwks(key), "keys", &[nil | &1])
-      put_cimd_jwks(client_id, jwks, unquote(source))
-
-      claims =
-        Map.merge(request_claims(), %{
-          "iss" => client_id,
-          "client_id" => client_id,
-          "redirect_uri" => "https://app.example/cb"
-        })
-
+      {client_id, claims} = put_client_jwks(unquote(source), mixed_jwks(key))
       request = signed_request_object(key, client_id, claims)
       conn = push_private_key_request(client_id, client_assertion(key, client_id), request)
 
@@ -433,6 +404,52 @@ defmodule AttestoPhoenix.Controller.PARControllerTest do
 
       assert {:ok, %{"client_id" => ^client_id, "request" => ^request}, _ttl} =
                PARStore.lookup(JSON.decode!(conn.resp_body)["request_uri"])
+    end
+  end
+
+  for {source, non_object_request_error} <- [
+        {:registered, "invalid_request_object"},
+        {"jwks", "invalid_client"},
+        {"jwks_uri", "request_not_supported"}
+      ] do
+    @tag registered_auth_method: :private_key_jwt
+    test "#{source} rejects a kid naming an unsupported key in either JWT" do
+      key = JOSE.JWK.generate_key({:ec, "P-256"})
+      {client_id, claims} = put_client_jwks(unquote(source), mixed_jwks(key))
+      request = signed_request_object(key, client_id, claims)
+      assertion = client_assertion(key, client_id)
+
+      for kid <- ["unknown-kty", "unknown-akp-alg"] do
+        bad_assertion = client_assertion(key, client_id, %{}, "ES256", kid)
+        assert_par_error(push_private_key_request(client_id, bad_assertion, request), "invalid_client")
+
+        bad_request = signed_request_object(key, client_id, claims, %{"kid" => kid})
+        assert_par_error(push_private_key_request(client_id, assertion, bad_request), "invalid_request_object")
+      end
+    end
+
+    for {malformed, request_error} <- [
+          {:wrong_key_ops_type, "invalid_request_object"},
+          {:non_object, non_object_request_error}
+        ] do
+      @tag registered_auth_method: :private_key_jwt
+      test "#{source} rejects a client assertion when the set contains #{malformed}" do
+        key = JOSE.JWK.generate_key({:ec, "P-256"})
+        {client_id, claims} = put_client_jwks(unquote(source), mixed_jwks(key, unquote(malformed)))
+        request = signed_request_object(key, client_id, claims)
+
+        conn = push_private_key_request(client_id, client_assertion(key, client_id), request)
+
+        assert_par_error(conn, "invalid_client")
+      end
+
+      test "#{source} rejects a signed request object when the set contains #{malformed}" do
+        key = JOSE.JWK.generate_key({:ec, "P-256"})
+        {client_id, claims} = put_client_jwks(unquote(source), mixed_jwks(key, unquote(malformed)))
+        request = signed_request_object(key, client_id, claims)
+
+        assert_par_error(push_signed_request(client_id, request), unquote(request_error))
+      end
     end
   end
 
@@ -1144,24 +1161,62 @@ defmodule AttestoPhoenix.Controller.PARControllerTest do
     PARController.create(conn, params)
   end
 
-  defp mixed_jwks(key) do
+  defp push_signed_request(client_id, request) when client_id == @client.id, do: par_with_request_object(request)
+
+  defp push_signed_request(client_id, request) do
+    params = %{"client_id" => client_id, "request" => request}
+    params |> https_post() |> PARController.create(params)
+  end
+
+  defp assert_par_error(conn, error) do
+    descriptions = %{
+      "invalid_client" => "client authentication failed",
+      "invalid_request_object" => "request object is invalid",
+      "request_not_supported" => "request object is not supported"
+    }
+
+    assert conn.status == 400, conn.resp_body
+
+    assert JSON.decode!(conn.resp_body) == %{
+             "error" => error,
+             "error_description" => Map.fetch!(descriptions, error)
+           }
+
+    assert PARStore.count() == 0
+  end
+
+  defp mixed_jwks(key, malformed \\ nil) do
+    extra =
+      case malformed do
+        :wrong_key_ops_type -> [public_jwk(key, %{"kid" => "malformed", "key_ops" => "verify"})]
+        :non_object -> [nil]
+        nil -> []
+      end
+
     %{
       "keys" => [
         public_jwk(key, %{"kid" => "unknown-kty", "kty" => "FutureKey"}),
         %{"kty" => "AKP", "alg" => "FutureAlg", "pub" => "AA", "kid" => "unknown-akp-alg"},
-        public_jwk(key, %{"kid" => "malformed", "key_ops" => "verify"}),
-        public_jwk(key)
+        public_jwk(key) | extra
       ]
     }
   end
 
-  defp put_cimd_jwks(client_id, jwks, source) do
+  defp put_client_jwks(:registered, jwks) do
+    put_config(client_jwks: fn _client -> jwks end)
+    {@client.id, request_claims()}
+  end
+
+  defp put_client_jwks(source, jwks) do
+    client_id = "https://app.example/clients/par-mixed-#{System.unique_integer([:positive])}.json"
+    redirect_uri = "https://app.example/cb"
     uri = "https://app.example/keys.json"
 
+    # Allow a push without an assertion to test request-object verification on its own.
     doc = %{
       "client_id" => client_id,
-      "redirect_uris" => ["https://app.example/cb"],
-      "token_endpoint_auth_method" => "private_key_jwt",
+      "redirect_uris" => [redirect_uri],
+      "token_endpoint_auth_methods_supported" => ["private_key_jwt", "none"],
       source => if(source == "jwks", do: jwks, else: uri)
     }
 
@@ -1173,6 +1228,11 @@ defmodule AttestoPhoenix.Controller.PARControllerTest do
     })
 
     put_config(client_id_metadata: [enabled: true, fetcher: CimdFetcher, cache: CimdCache])
+
+    claims =
+      Map.merge(request_claims(), %{"iss" => client_id, "client_id" => client_id, "redirect_uri" => redirect_uri})
+
+    {client_id, claims}
   end
 
   defp auth_params do

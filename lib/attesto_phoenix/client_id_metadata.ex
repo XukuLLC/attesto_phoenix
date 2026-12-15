@@ -163,16 +163,8 @@ defmodule AttestoPhoenix.ClientIdMetadata do
   end
 
   defp validate_jwks(keys) do
-    keys = drop_non_jwk_entries(keys)
     with :ok <- Core.validate_public_jwks(keys), do: {:ok, keys}
   end
-
-  @doc false
-  def drop_non_jwk_entries(%{"keys" => keys} = jwks) when is_list(keys) do
-    %{jwks | "keys" => Enum.filter(keys, &is_map/1)}
-  end
-
-  def drop_non_jwk_entries(jwks), do: jwks
 
   @doc """
   The CIMD client's declared token endpoint authentication methods (`draft §5`).
@@ -274,43 +266,11 @@ defmodule AttestoPhoenix.ClientIdMetadata do
   @doc false
   @spec client_jwks_value(Config.t(), term()) :: map() | list() | nil
   def client_jwks_value(%Config{} = config, client) do
-    case client_signing_jwks(config, client) do
+    case client_jwks(config, client) do
       {:ok, jwks} -> jwks
       {:error, :missing_client_jwks} -> nil
     end
   end
-
-  @doc false
-  @spec client_signing_jwks(Config.t(), term()) :: {:ok, map() | list()} | {:error, :missing_client_jwks}
-  def client_signing_jwks(%Config{} = config, client) do
-    with {:ok, jwks} <- client_jwks(config, client), do: {:ok, signing_jwks(jwks)}
-  end
-
-  # RFC 7517 §5. Keep the original maps so the JWT verifier still applies its
-  # own algorithm, kid, and usage checks. A single key and a set disguised as
-  # a single key still go through the verifier's strict validation.
-  defp signing_jwks(%{"keys" => keys} = jwks) when is_list(keys) and not is_map_key(jwks, "kty"),
-    do: %{jwks | "keys" => Enum.filter(keys, &retain_signing_entry?/1)}
-
-  defp signing_jwks(keys) when is_list(keys), do: Enum.filter(keys, &retain_signing_entry?/1)
-  defp signing_jwks(jwk), do: jwk
-
-  defp retain_signing_entry?(key) when is_map(key) do
-    # Preserve the verifier's strict treatment of private key material on the
-    # host callback path. CIMD checks for private material before this step.
-    Attesto.Key.private_members?(key) or
-      Attesto.JWS.verification_candidates([key], signing_entry_options(key)) != []
-  end
-
-  defp retain_signing_entry?(_key), do: false
-
-  # Core can verify an explicitly presented ES256K algorithm, but does not
-  # infer it from an unlabelled secp256k1 key.
-  defp signing_entry_options(%{"kty" => "EC", "crv" => "secp256k1"}) do
-    [malformed_key: :skip, post_quantum: true, presented_alg: "ES256K"]
-  end
-
-  defp signing_entry_options(_key), do: [malformed_key: :skip, post_quantum: true]
 
   @doc false
   @spec host_client(term()) :: term()

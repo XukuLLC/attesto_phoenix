@@ -941,7 +941,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
          :ok <- require_allowed_client_id(config, policy, client_id),
          {:ok, client} <- resolve_client_detailed(config, client_id),
          :ok <- require_registered_client_auth_method(config, client, :private_key_jwt),
-         {:ok, jwks} <- ClientIdMetadata.client_signing_jwks(config, client),
+         {:ok, jwks} <- client_jwks(config, client),
          {:ok, claims} <-
            ClientAssertion.verify(
              assertion,

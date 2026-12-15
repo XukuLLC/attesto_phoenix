@@ -26,11 +26,6 @@ defaults in a minor release.
   rejects that mismatch with `invalid_request` (RFC 9126 §§2.1 and 3, reported
   erratum 9388).
 
-- A malformed entry in a client JWK Set could previously block verification
-  of client assertions and signed requests that used another key in the set.
-  The server now ignores unusable public entries during signature verification,
-  including for inline and remote Client ID Metadata Document keys (RFC 7517 §5).
-
 ### Changed
 
 - Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0

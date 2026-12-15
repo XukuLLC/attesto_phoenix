@@ -63,7 +63,6 @@ defmodule AttestoPhoenix.ClientIdMetadata.Resolver do
   """
 
   alias Attesto.ClientIdMetadata
-  alias AttestoPhoenix.ClientIdMetadata, as: PhoenixClientIdMetadata
   alias AttestoPhoenix.ClientIdMetadata.{Cache, FlowControl, HostPolicy}
   alias AttestoPhoenix.Config
 
@@ -209,12 +208,6 @@ defmodule AttestoPhoenix.ClientIdMetadata.Resolver do
   # broken registration. Refuse the document here so the client is rejected as
   # invalid at every endpoint instead.
   defp validate_document(client_id, doc) do
-    doc =
-      case doc do
-        %{"jwks" => keys} -> %{doc | "jwks" => PhoenixClientIdMetadata.drop_non_jwk_entries(keys)}
-        _ -> doc
-      end
-
     with {:ok, metadata} <- ClientIdMetadata.validate_document(client_id, doc) do
       if Enum.all?(Map.get(metadata, "grant_types", []), &(&1 != "")),
         do: {:ok, metadata},
