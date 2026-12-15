@@ -1347,10 +1347,14 @@ defmodule AttestoPhoenix.Config do
       Defaults to `"direct_post"`; `"direct_post.jwt"` encrypts redirect responses.
       `"dc_api.jwt"` selects the Digital Credentials API with encrypted responses.
       Both encrypted modes use a fresh P-256 recipient key per session.
-      Plain `"dc_api"` is not offered (HAIP 1.0 §5.2).
-    * `:verifier_dc_api_origin` - the HTTPS origin of the host's browser page,
-      such as `"https://verifier.example"`. Required for `"dc_api.jwt"`; otherwise
-      optional. Validated at boot, with no path, trailing slash, credentials,
+      The encrypted mode follows HAIP 1.0 §5.2 and the request and response
+      validation rules in the [W3C Digital Credentials API Working Draft §§6.5 and 6.6](https://www.w3.org/TR/2026/WD-digital-credentials-20261204/#validate-request-data).
+    * `:verifier_dc_api_origin` - the HTTPS origin of the document that calls
+      `navigator.credentials.get`, such as `"https://verifier.example"`. Use the
+      embedded document's origin when the calling document is in a cross-origin
+      iframe (W3C Digital Credentials API Working Draft, document origin).
+      Required for `"dc_api.jwt"` and optional otherwise. Validated at boot,
+      with no path, trailing slash, credentials,
       query, fragment, or explicit default port. Recorded in the session's
       signed request as `expected_origins` and used for core `:dc_api_origin`.
       Use a separately validated Config for each origin; never populate it
