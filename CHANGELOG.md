@@ -28,6 +28,10 @@ defaults in a minor release.
 
 ### Changed
 
+- Phoenix authentication and UserInfo read the verified access token scope
+  claim through `Attesto.ResourceContext.scopes/1` (RFC 9068 §2.2.3), so it
+  follows the core library’s parsing. Behavior is unchanged on attesto 2.39.x.
+
 - Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
   raised a `MatchError` on every HTTPS connection that used the default trust
   store when the operating system's store held a certificate OTP cannot decode

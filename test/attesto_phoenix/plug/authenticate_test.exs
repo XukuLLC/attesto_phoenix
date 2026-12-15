@@ -284,6 +284,24 @@ defmodule AttestoPhoenix.Plug.AuthenticateTest do
     assert accepted.assigns.attesto_claims["cnf"]["jkt"] == jkt
   end
 
+  test "reads verified scopes through ResourceContext", %{config: config} do
+    token = config |> mint(scope: "a b") |> replace_scope_claim(config, " a  b ")
+
+    conn =
+      :get
+      |> conn("/reports")
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> Authenticate.call(Authenticate.init(config: config))
+
+    refute conn.halted
+    assert conn.assigns.attesto_context.scope == Attesto.ResourceContext.scopes(conn.assigns.attesto_claims)
+
+    # The locked core and the old private parser return the same values.
+    assert {:ok, {Authenticate, [imports: imports]}} = :beam_lib.chunks(:code.which(Authenticate), [:imports])
+    assert {Attesto.ResourceContext, :scopes, 1} in imports
+    refute {Attesto.Scope, :parse, 2} in imports
+  end
+
   test "parses access-token scopes with the resource-server whitespace policy", %{
     config: config
   } do

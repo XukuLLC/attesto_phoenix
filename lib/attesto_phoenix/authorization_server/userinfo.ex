@@ -23,7 +23,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Userinfo do
   the access token was minted.
   """
 
-  alias Attesto.Scope
+  alias Attesto.ResourceContext
   alias Attesto.SignedUserInfo
   alias AttestoPhoenix.AuthorizationServer.Metadata
   alias AttestoPhoenix.AuthorizationServer.SubjectIdentifier
@@ -126,7 +126,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Userinfo do
   """
   @spec resolve_claims(Config.t(), map()) :: {:ok, map()} | {:error, :insufficient_scope | :invalid_token}
   def resolve_claims(%Config{} = config, claims) when is_map(claims) do
-    granted_scopes = granted_scopes(claims)
+    granted_scopes = ResourceContext.scopes(claims)
 
     # OpenID Connect Core §5.3.1: the access token must carry the `openid` scope.
     if @openid_scope in granted_scopes do
@@ -259,14 +259,6 @@ defmodule AttestoPhoenix.AuthorizationServer.Userinfo do
   end
 
   defp individually_requested_claim_names(_requested), do: []
-
-  # RFC 9068 §2.2.3: the access token's `scope` claim is a space-delimited
-  # string. An absent or malformed claim grants nothing.
-  defp granted_scopes(%{"scope" => scope}) when is_binary(scope) do
-    Scope.parse(scope, whitespace: :ascii_whitespace)
-  end
-
-  defp granted_scopes(_claims), do: []
 
   # OpenID Connect Core §5.5: individual claims are requested through the
   # `claims` request parameter, which the host may record on the access token.
