@@ -446,6 +446,9 @@ defmodule AttestoPhoenix.Config do
       It may return `{:error, :invalid_token}` to refuse the subject, for
       example one disabled after the access token was minted; the endpoint
       then answers `401` with the RFC 6750 §3.1 `invalid_token` challenge.
+      Claims selected for release retain the returned values, including
+      `nil` (JSON `null`) and `""`. Leave claims that should be omitted out of
+      the map, as recommended by [OpenID Connect Core 1.0 §5.3.2](https://openid.net/specs/openid-connect-core-1_0-errata2.html#UserInfoResponse).
       Required only when the UserInfo endpoint is mounted.
     * `:build_credential` - `(subject, credential_configuration_id,
       holder_jwk -> {:ok, credential} | {:error, reason})`. Produces the

@@ -38,6 +38,11 @@ defaults in a minor release.
   as a plain certificate, as the macOS System keychain can; 1.12.1 leaves such
   certificates out of the trust anchors.
 
+### Documentation
+
+- Document how to omit UserInfo claims from the host callback map
+  (OpenID Connect Core 1.0 §5.3.2).
+
 ## [5.4.1] - 2026-12-14
 
 ### Security

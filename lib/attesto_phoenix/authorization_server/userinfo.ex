@@ -9,6 +9,12 @@ defmodule AttestoPhoenix.AuthorizationServer.Userinfo do
   or individually requested via `claims.userinfo` (§5.5), and pins `sub` to the
   verified token subject (§5.3.2).
 
+  Claims selected for release retain the callback's values, including `nil`
+  (JSON `null`) and `""`. [OpenID Connect Core 1.0 §5.3.2](https://openid.net/specs/openid-connect-core-1_0-errata2.html#UserInfoResponse)
+  recommends omitting claims that are not returned and using neither JSON
+  `null` nor an empty string in their place. Leave those claims out of the
+  callback's map.
+
   Individually requested claims are honoured only when the provider supports
   the `claims` request parameter (`:claims_parameter_supported`). Otherwise a
   `claims` object recorded on the access token is ignored: the host callback
