@@ -6,7 +6,7 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
-## Unreleased
+## [5.5.0] - 2026-12-16
 
 ### Security
 
@@ -21,6 +21,28 @@ defaults in a minor release.
 
 ### Behavior change
 
+- Before, authentication and UserInfo split verified access token scope claims
+  on any ASCII whitespace. After, they use a single ASCII space as the
+  delimiter, and a claim with any invalid scope token grants nothing
+  (RFC 6749 §3.3).
+
+- Previously, token exchange split the subject token's scope on spaces and
+  could grant a valid scope from a claim that also contained an invalid token.
+  Now a subject token whose scope claim contains any invalid scope token
+  grants no scopes for exchange (RFC 8693 §2.1, RFC 6749 §3.3).
+
+- Previously, `AttestoPhoenix.Plug.Authenticate` passed a nonempty Bearer or
+  DPoP credential outside the token68 grammar to token verification, including
+  a custom `:verify` function. Now it answers 401 before DPoP proof handling or
+  token verification (RFC 6750 §2.1, RFC 9110 §11.2, RFC 9449 §7.1).
+
+- Previously, the OpenID4VP verifier's credential status checks accepted a
+  signed JWT Status List Token without `iat`, and a DCQL query's `vct_values`
+  matched only a credential's `vct`. Now a Status List Token without `iat` is
+  refused, and `vct_values` also match an issuer-signed `aka_vcts` entry
+  (draft-ietf-oauth-status-list-22 §5.1, draft-ietf-oauth-sd-jwt-vc-28
+  §2.2.2.2).
+
 - PAR previously accepted a form `client_id` that differed from the authenticated
   client when a valid signed request object supplied the correct ID. PAR now
   rejects that mismatch with `invalid_request` (RFC 9126 §§2.1 and 3, reported
@@ -28,9 +50,12 @@ defaults in a minor release.
 
 ### Changed
 
+- Requires `attesto >= 2.40.0 and < 3.0.0` (was `>= 2.39.0`). The behavior
+  changes above arrive with it; see the attesto 2.40.0 changelog.
+
 - Phoenix authentication and UserInfo read the verified access token scope
   claim through `Attesto.ResourceContext.scopes/1` (RFC 9068 §2.2.3), so it
-  follows the core library’s parsing. Behavior is unchanged on attesto 2.39.x.
+  uses the strict parsing policy in Attesto 2.40.0.
 
 - Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
   raised a `MatchError` on every HTTPS connection that used the default trust

@@ -144,7 +144,7 @@ defmodule AttestoPhoenix.Plug.AuthenticateTest do
     assert_receive {:event, %AttestoPhoenix.Event{name: :auth_succeeded, subject: @subject}}
   end
 
-  test "Bearer and DPoP pass non-token68 credentials to token verification", %{config: config} do
+  test "Bearer and DPoP reject non-token68 credentials before token verification", %{config: config} do
     start_supervised!({ReplayCache, single_node?: true})
     url = @issuer <> "/reports"
     credential = "token with spaces"
@@ -166,7 +166,7 @@ defmodule AttestoPhoenix.Plug.AuthenticateTest do
     for request <- [bearer, dpop] do
       assert %{status: 401} = Authenticate.call(request, Authenticate.init(config: config))
       assert %{status: 401} = Authenticate.call(request, Authenticate.init(config: config, verify: verify))
-      assert_receive {:verify_token, ^credential}
+      refute_received {:verify_token, ^credential}
     end
   end
 
@@ -297,7 +297,7 @@ defmodule AttestoPhoenix.Plug.AuthenticateTest do
     assert conn.assigns.attesto_context.scope == Attesto.ResourceContext.scopes(conn.assigns.attesto_claims)
   end
 
-  test "parses access-token scopes with the resource-server whitespace policy", %{
+  test "grants no scopes when the access token uses tabs or newlines as delimiters", %{
     config: config
   } do
     token =
@@ -310,7 +310,7 @@ defmodule AttestoPhoenix.Plug.AuthenticateTest do
       |> Authenticate.call(Authenticate.init(config: config))
 
     refute conn.halted
-    assert conn.assigns.attesto_context.scope == ["openid", "read:reports", "reports:write"]
+    assert conn.assigns.attesto_context.scope == []
   end
 
   test "request-private config is authoritative over static plug config", %{config: config} do

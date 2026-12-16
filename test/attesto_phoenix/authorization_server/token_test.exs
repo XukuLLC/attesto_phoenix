@@ -2855,6 +2855,28 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
   end
 
   describe "token exchange grant (RFC 8693)" do
+    test "invalid subject scope tokens grant no authority during exchange" do
+      config = config()
+      assert {:ok, subject, _events} = Token.issue(config, request(config, params: %{"scope" => "read"}))
+      [header, payload, _signature] = String.split(subject.access_token, ".")
+      decode = fn part -> part |> Base.url_decode64!(padding: false) |> JSON.decode!() end
+      claims = Map.put(decode.(payload), "scope", "read invalid\tscope")
+      token = Attesto.JWS.sign_compact(@signing_pem, decode.(header), claims)
+
+      params = %{
+        "subject_token" => token,
+        "subject_token_type" => @subject_token_type_access_token
+      }
+
+      exchange = request(config, grant_type: @grant_token_exchange, params: Map.put(params, "scope", "read"))
+      assert {:error, %OAuthError{error: :invalid_scope}, _events} = Token.issue(config, exchange)
+
+      exchange = request(config, grant_type: @grant_token_exchange, params: params)
+      assert {:ok, response, _events} = Token.issue(config, exchange)
+      assert Attesto.ResourceContext.scopes(%{"scope" => claim!(response.access_token, "scope")}) == []
+      assert claim!(response.access_token, "scope") in [nil, ""]
+    end
+
     test "refuses minting for a pairwise client even when client_grant_types is unset" do
       subject_config = config()
       subject_request = request(subject_config, params: %{"scope" => "read"})

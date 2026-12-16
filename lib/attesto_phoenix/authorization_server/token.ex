@@ -2574,7 +2574,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   end
 
   defp subject_token_scope(claims) do
-    claims |> Map.get("scope", "") |> String.split(" ", trim: true)
+    Attesto.ResourceContext.scopes(claims)
   end
 
   # RFC 6749 §3.3: scope resolution is host policy. The documented

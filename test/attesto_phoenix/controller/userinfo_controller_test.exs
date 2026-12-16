@@ -482,17 +482,19 @@ defmodule AttestoPhoenix.Controller.UserinfoControllerTest do
       assert claims["phone_number_verified"] == false
     end
 
-    test "parses access-token scopes with the resource-server whitespace policy" do
+    test "refuses UserInfo when the access token uses tabs or newlines as scope delimiters" do
       token =
         [scope: "openid profile email"]
         |> mint()
         |> replace_scope_claim("openid\tprofile\nemail")
 
-      claims = body(get_userinfo(token))
+      conn = get_userinfo(token)
+      assert conn.status == 403
 
-      assert claims["sub"] == @subject
-      assert claims["name"] == "Ada Lovelace"
-      assert claims["email"] == "ada@example.com"
+      assert body(conn) == %{
+               "error" => "insufficient_scope",
+               "error_description" => "The UserInfo endpoint requires the openid scope."
+             }
     end
 
     test "never releases a claim with no authorizing scope" do
