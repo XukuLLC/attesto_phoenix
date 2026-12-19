@@ -23,9 +23,14 @@ defmodule AttestoPhoenix.Revocation do
   then lock families in ascending family-id order and rows in ascending id
   order within each family, taking the family advisory lock before its rows.
   Hosts combining these operations must use the same order, including across
-  multiple calls in one transaction. Scheduled sweeps release each step's
-  locks before the next step. `Sweeper.sweep_once/2` instead remains inside
-  the caller's transaction; do not run it concurrently with grant writes.
+  multiple calls in one transaction. Inside a host transaction, a call that
+  matches more than 1,000 refresh families locks the refresh tables instead of
+  each family; other refresh-token writes wait until that transaction ends.
+
+  Sweeps skip locked rows, so they never wait for a revocation. Scheduled
+  sweeps release each step's locks before the next step.
+  `Sweeper.sweep_once/2` instead remains inside the caller's transaction, and
+  grant writes to the rows it swept wait until that transaction ends.
 
   ## What is and is not revoked
 

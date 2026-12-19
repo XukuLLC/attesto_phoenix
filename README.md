@@ -232,7 +232,8 @@ need their own expiry/introspection/denylist policy (RFC 7009 §2.1, §2.2).
 
 Scheduled sweeps with `cluster_lock: {:advisory, key}` hold a session lock on one
 checked-out connection and use a separate transaction for redaction and each
-table deletion. `sweep_once/2` remains inside a caller transaction. See
+table deletion. `sweep_once/2` remains inside a caller transaction. Sweeps skip
+rows another transaction has locked and handle them on a later sweep. See
 `AttestoPhoenix.Revocation` for the code/refresh-table lock order.
 
 The optional Igniter installer needs `igniter` available while you run it. It is

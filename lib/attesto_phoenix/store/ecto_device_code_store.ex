@@ -32,6 +32,7 @@ defmodule AttestoPhoenix.Store.EctoDeviceCodeStore do
   alias AttestoPhoenix.Store.Ecto, as: StoreEcto
   alias AttestoPhoenix.Store.PendingDecision
 
+  @admission_lock_namespace 0x4154_4443
   @invalid_approval_claims "device-code approval has invalid granted claims"
 
   @impl Attesto.DeviceCodeStore
@@ -41,7 +42,7 @@ defmodule AttestoPhoenix.Store.EctoDeviceCodeStore do
 
     record
     |> DeviceCode.from_record(prefix: prefix)
-    |> repo.insert(prefix: prefix, log: false, telemetry_event: nil)
+    |> repo.insert(mode: insert_mode(repo), prefix: prefix, log: false, telemetry_event: nil)
     |> case do
       {:ok, _row} ->
         :ok
@@ -55,6 +56,11 @@ defmodule AttestoPhoenix.Store.EctoDeviceCodeStore do
           else: raise(Ecto.InvalidChangesetError, action: :insert, changeset: changeset)
     end
   end
+
+  # A user_code collision must leave an enclosing transaction, such as the
+  # admission transaction, usable for the retry. Postgrex refuses a savepoint
+  # outside a transaction.
+  defp insert_mode(repo), do: if(repo.in_transaction?(), do: :savepoint, else: :transaction)
 
   @impl Attesto.DeviceCodeStore
   @spec lookup_user_code(Attesto.DeviceCodeStore.user_code()) ::
@@ -138,5 +144,29 @@ defmodule AttestoPhoenix.Store.EctoDeviceCodeStore do
     {:ok, %{total: total, client: client}}
   end
 
-  # ----- internal -----
+  @doc """
+  Run `fun` in a transaction that holds this table's admission lock, and return
+  its result.
+
+  Device authorization counts the live pending codes and stores the new one in
+  one call, so concurrent requests on any node cannot all pass the same count.
+  The lock covers only admission; approval, polling and redemption do not take
+  it.
+  """
+  @spec with_admission_lock((-> result)) :: result when result: term()
+  def with_admission_lock(fun) when is_function(fun, 0) do
+    repo = Config.ecto_repo!()
+
+    {:ok, result} =
+      repo.transaction(
+        fn ->
+          StoreEcto.advisory_xact_lock!(repo, @admission_lock_namespace, Config.table_prefix() || "")
+          fun.()
+        end,
+        log: false,
+        telemetry_event: nil
+      )
+
+    result
+  end
 end

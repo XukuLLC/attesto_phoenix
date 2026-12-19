@@ -77,6 +77,10 @@ defmodule AttestoPhoenix.Store.Sweeper do
   `access_token_expires_at`, while finalization is reserved, or while its
   refresh family has an unexpired member.
 
+  A sweep never waits for a row lock. It skips a row that another transaction
+  has locked and handles it on a later sweep, so it cannot deadlock with a
+  revocation or a grant.
+
   ## Comparison boundary (fail-closed)
 
   Row expiry uses a strict `<` comparison against a single `DateTime` captured
@@ -153,6 +157,7 @@ defmodule AttestoPhoenix.Store.Sweeper do
 
   alias AttestoPhoenix.BackChannelLogout.Delivery, as: LogoutDelivery
   alias AttestoPhoenix.Config
+  alias AttestoPhoenix.Store.Ecto, as: StoreEcto
   alias AttestoPhoenix.Store.EctoLogoutSessionStore
   alias AttestoPhoenix.Store.EctoRefreshStore
   alias AttestoPhoenix.Store.Sweeper.Lifecycle
@@ -436,7 +441,8 @@ defmodule AttestoPhoenix.Store.Sweeper do
     end)
   end
 
-  # Deletes, per table, every row whose `expires_at` is strictly before `now`.
+  # Deletes, per table, every row whose `expires_at` is strictly before `now`
+  # and which no other transaction has locked.
   # Returns a map of table => deleted count. A `DELETE` that raises (e.g. a
   # missing table) propagates: silently swallowing a failed sweep would let a
   # table grow unbounded with no signal, so this fails loud rather than fails
@@ -456,19 +462,20 @@ defmodule AttestoPhoenix.Store.Sweeper do
         legacy_grace_seconds: grace
       )
 
+    authorization_codes = authorization_codes_expired_query(now, refresh_table_authoritative?)
+
     %{
-      @authorization_codes =>
-        delete_expired(repo, authorization_codes_expired_query(now, refresh_table_authoritative?), prefix),
-      @refresh_tokens => delete_expired(repo, refresh_expired_query(now), prefix),
-      @device_codes => delete_expired(repo, expired_query(@device_codes, now), prefix),
-      @ciba_requests => delete_expired(repo, expired_query(@ciba_requests, now), prefix),
-      @logout_sessions => delete_expired(repo, expired_query(@logout_sessions, now), prefix),
-      @dpop_nonces => delete_expired(repo, expired_query(@dpop_nonces, now), prefix),
-      @dpop_replays => delete_expired(repo, expired_query(@dpop_replays, now), prefix),
+      @authorization_codes => delete_expired(repo, authorization_codes, :code_hash, prefix),
+      @refresh_tokens => delete_expired(repo, refresh_expired_query(now), :id, prefix),
+      @device_codes => delete_expired(repo, expired_query(@device_codes, now), :id, prefix),
+      @ciba_requests => delete_expired(repo, expired_query(@ciba_requests, now), :id, prefix),
+      @logout_sessions => delete_expired(repo, expired_query(@logout_sessions, now), :id, prefix),
+      @dpop_nonces => delete_expired(repo, expired_query(@dpop_nonces, now), :id, prefix),
+      @dpop_replays => delete_expired(repo, expired_query(@dpop_replays, now), :jti, prefix),
       @pushed_authorization_requests =>
-        delete_expired(repo, expired_query(@pushed_authorization_requests, now), prefix),
-      @client_id_metadata => delete_expired(repo, expired_query(@client_id_metadata, now), prefix),
-      @consent_grants => delete_expired(repo, expired_query(@consent_grants, now), prefix)
+        delete_expired(repo, expired_query(@pushed_authorization_requests, now), :request_uri, prefix),
+      @client_id_metadata => delete_expired(repo, expired_query(@client_id_metadata, now), :url, prefix),
+      @consent_grants => delete_expired(repo, expired_query(@consent_grants, now), :token, prefix)
     }
   end
 
@@ -595,7 +602,11 @@ defmodule AttestoPhoenix.Store.Sweeper do
     )
   end
 
-  defp delete_expired(repo, query, prefix) do
+  # A revocation can hold rows of one of these tables while it waits for another
+  # of them, so a DELETE that waited here could deadlock with it.
+  defp delete_expired(repo, query, key, prefix) do
+    query = StoreEcto.skip_locked(query, key)
+
     {:ok, {deleted, _}} =
       repo.transaction(
         fn ->

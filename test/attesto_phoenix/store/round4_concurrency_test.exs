@@ -1,12 +1,16 @@
 defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
   use ExUnit.Case, async: false
 
+  alias AttestoPhoenix.AuthorizationServer.DeviceAuthorization
   alias AttestoPhoenix.Config
+  alias AttestoPhoenix.OAuthError
   alias AttestoPhoenix.Revocation
   alias AttestoPhoenix.Schema.Authorization
+  alias AttestoPhoenix.Schema.DeviceCode
   alias AttestoPhoenix.Schema.RefreshFamilyRevocation
   alias AttestoPhoenix.Schema.RefreshToken
   alias AttestoPhoenix.Store.EctoCodeStore
+  alias AttestoPhoenix.Store.EctoDeviceCodeStore
   alias AttestoPhoenix.Store.EctoRefreshStore
   alias AttestoPhoenix.Store.Sweeper
 
@@ -35,7 +39,9 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
           update: 2,
           rollback: 1,
           update_all: 3,
-          delete_all: 2
+          delete_all: 2,
+          insert_all: 3,
+          in_transaction?: 0
         ] do
       args = Macro.generate_arguments(arity, __MODULE__)
 
@@ -142,14 +148,14 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
     end
   end
 
-  defp refresh(prefix, family, successor) do
+  defp refresh(prefix, family, successor, subject \\ "subject") do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     Repo.insert!(
       %RefreshToken{
         token_hash: "hash-#{family}",
         family_id: family,
-        subject: "subject",
+        subject: subject,
         client_id: "client",
         consumed: true,
         consumed_at: DateTime.add(now, -120),
@@ -167,7 +173,7 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
   defp source(%Ecto.Query{from: %{source: {table, _}}}), do: table
   defp source(_), do: nil
 
-  test "cluster sweep releases refresh locks before waiting for authorization codes", ctx do
+  test "cluster sweep holds no refresh locks at the code table and skips codes a revocation has locked", ctx do
     with_cleanup(ctx, fn ->
       refresh(ctx.prefix, "family", modern())
       now = DateTime.utc_now() |> DateTime.truncate(:second)
@@ -212,10 +218,10 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
       assert_receive {:revoker_has_codes, revoke_pid, revoke_backend}, 5000
       refute sweep_backend == revoke_backend
       send(sweep_pid, :continue)
-      wait_for_lock(sweep_backend)
+      # The revocation still holds the code row here.
+      assert %{"attesto_authorization_codes" => 0} = Task.await(sweep, 10_000)
       send(revoke_pid, :continue)
       assert {:ok, {:ok, _}} = Task.await(revoke, 10_000)
-      assert is_map(Task.await(sweep, 10_000))
     end)
   end
 
@@ -458,19 +464,163 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
     end
   end
 
-  test "redaction and revocation acquire families in the same order", ctx do
+  # Runs `housekeeping` while a revocation in a host transaction has removed
+  # family "a" and has yet to lock family "z", then lets the revocation finish.
+  # Waiting for "a" while holding "z" would deadlock.
+  defp during_revocation(ctx, housekeeping) do
+    owner = self()
+
+    hook(fn phase, operation, args, result ->
+      if phase == :after and operation == :delete_all and Process.get(:round4_role) == :revoker and
+           source(hd(args)) == "attesto_refresh_tokens" and not Process.get(:first_lock, false) do
+        Process.put(:first_lock, true)
+        pause(owner, :revoker_locked)
+      end
+
+      result
+    end)
+
+    revoke =
+      task(ctx.config, :revoker, fn ->
+        Repo.transaction(fn -> EctoRefreshStore.revoke_families(subject: "subject") end)
+      end)
+
+    assert_receive {:revoker_locked, pid, _backend}, 5000
+    result = ctx.config |> task(:housekeeping, housekeeping) |> Task.await(10_000)
+    send(pid, :continue)
+    assert {:ok, {:ok, 2}} = Task.await(revoke, 10_000)
+    result
+  end
+
+  test "redaction skips rows a revocation has locked", ctx do
     with_cleanup(ctx, fn ->
-      # Opposite heap order to family order. The original single UPDATE scans
-      # z then a and retains z's row lock while waiting for a.
+      # Opposite heap order to family order, so a scan reaches z before a.
       refresh(ctx.prefix, "z", modern())
       refresh(ctx.prefix, "a", modern())
+
+      assert 1 ==
+               during_revocation(ctx, fn ->
+                 EctoRefreshStore.redact_expired_successors(GateRepo, DateTime.utc_now(), prefix: ctx.prefix)
+               end)
+    end)
+  end
+
+  test "sweeping expired refresh tokens skips rows a revocation has locked", ctx do
+    with_cleanup(ctx, fn ->
+      refresh(ctx.prefix, "z", nil)
+      refresh(ctx.prefix, "a", nil)
+      later = DateTime.add(DateTime.utc_now(), 3600)
+
+      assert %{"attesto_refresh_tokens" => 1} =
+               during_revocation(ctx, fn -> Sweeper.sweep_once(ctx.config, later) end)
+    end)
+  end
+
+  defp refresh_families(prefix, count) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    1..count
+    |> Enum.map(fn index ->
+      family = "family-#{String.pad_leading(to_string(index), 6, "0")}"
+
+      %{
+        id: Ecto.UUID.generate(),
+        token_hash: "hash-#{family}",
+        family_id: family,
+        subject: "subject",
+        client_id: "client",
+        consumed: true,
+        consumed_at: DateTime.add(now, -120),
+        expires_at: DateTime.add(now, 600),
+        successor: modern(),
+        inserted_at: now
+      }
+    end)
+    |> Enum.chunk_every(1_000)
+    |> Enum.each(&Repo.insert_all(RefreshToken, &1, prefix: prefix))
+  end
+
+  defp advisory_locks_held do
+    %{rows: [[count]]} =
+      Repo.query!("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")
+
+    count
+  end
+
+  # PostgreSQL's shared lock table is sized for the whole server. One entry per
+  # family made a large sweep fail, and every sweep after it.
+  test "redaction takes no lock-table entry per family", ctx do
+    with_cleanup(ctx, fn ->
+      refresh_families(ctx.prefix, 1_500)
+
+      assert {:ok, {1_500, 0}} =
+               Repo.transaction(fn ->
+                 redacted =
+                   EctoRefreshStore.redact_expired_successors(GateRepo, DateTime.utc_now(), prefix: ctx.prefix)
+
+                 {redacted, advisory_locks_held()}
+               end)
+    end)
+  end
+
+  test "a large revocation in a host transaction locks tables, not families", ctx do
+    with_cleanup(ctx, fn ->
+      refresh_families(ctx.prefix, 1_001)
+      refresh(ctx.prefix, "other", nil, "other")
+
+      Config.with_request_config(ctx.config, fn ->
+        assert {:error, :undo} =
+                 Repo.transaction(fn ->
+                   assert {:ok, 1_001} = EctoRefreshStore.revoke_families(subject: "subject")
+                   assert advisory_locks_held() == 0
+                   Repo.rollback(:undo)
+                 end)
+
+        assert Repo.aggregate(RefreshToken, :count, prefix: ctx.prefix) == 1_002
+        assert Repo.aggregate(RefreshFamilyRevocation, :count, prefix: ctx.prefix) == 0
+
+        assert {:ok, {:ok, 1_001}} =
+                 Repo.transaction(fn -> EctoRefreshStore.revoke_families(subject: "subject") end)
+      end)
+
+      assert [%{family_id: "other"}] = Repo.all(RefreshToken, prefix: ctx.prefix)
+      assert Repo.aggregate(RefreshFamilyRevocation, :count, prefix: ctx.prefix) == 1_001
+    end)
+  end
+
+  test "a rotation waits for a large revocation and finds its family revoked", ctx do
+    with_cleanup(ctx, fn ->
+      refresh_families(ctx.prefix, 1_001)
+
+      {:ok, issued} =
+        Config.with_request_config(ctx.config, fn ->
+          Attesto.RefreshToken.issue(
+            EctoRefreshStore,
+            %{
+              subject: "subject",
+              client_id: "client",
+              issuer: ctx.config.issuer,
+              scope: [],
+              resource: [],
+              claims: %{}
+            },
+            issuer: ctx.config.issuer
+          )
+        end)
+
       owner = self()
 
       hook(fn phase, operation, args, result ->
-        if phase == :after and operation == :delete_all and Process.get(:round4_role) == :revoker and
-             source(hd(args)) == "attesto_refresh_tokens" and not Process.get(:first_lock, false) do
-          Process.put(:first_lock, true)
-          pause(owner, :revoker_locked)
+        case {Process.get(:round4_role), phase, operation} do
+          {:revoker, :after, :query!} ->
+            if String.starts_with?(hd(args), "LOCK TABLE"), do: pause(owner, :tables_locked)
+
+          {:rotator, :before, :query!} ->
+            %{rows: [[backend]]} = Repo.query!("SELECT pg_backend_pid()")
+            send(owner, {:rotator_backend, backend})
+
+          _other ->
+            :ok
         end
 
         result
@@ -481,21 +631,70 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
           Repo.transaction(fn -> EctoRefreshStore.revoke_families(subject: "subject") end)
         end)
 
-      assert_receive {:revoker_locked, pid, revoke_backend}, 5000
+      assert_receive {:tables_locked, revoker, _backend}, 5000
 
-      redact =
-        task(ctx.config, :redactor, fn ->
-          %{rows: [[backend]]} = Repo.query!("SELECT pg_backend_pid()")
-          send(owner, {:redactor, backend})
-          EctoRefreshStore.redact_expired_successors(GateRepo, DateTime.utc_now(), prefix: ctx.prefix)
+      rotate =
+        task(ctx.config, :rotator, fn ->
+          Attesto.RefreshToken.rotate(EctoRefreshStore, issued.token, client_id: "client", issuer: ctx.config.issuer)
         end)
 
-      assert_receive {:redactor, redact_backend}, 5000
-      refute revoke_backend == redact_backend
-      wait_for_lock(redact_backend)
+      assert_receive {:rotator_backend, rotator_backend}, 5000
+      status = wait_for_lock_or_result(rotator_backend, rotate.ref)
+      send(revoker, :continue)
+      assert {:ok, {:ok, 1_002}} = Task.await(revoke, 10_000)
+      assert status == :waiting
+      assert {:error, :grant_revoked} = Task.await(rotate, 10_000)
+      assert Repo.aggregate(RefreshToken, :count, prefix: ctx.prefix) == 0
+    end)
+  end
+
+  test "concurrent device authorization requests cannot exceed the pending cap", ctx do
+    with_cleanup(ctx, fn ->
+      config = %{
+        ctx.config
+        | device_code_store: EctoDeviceCodeStore,
+          device_authorization: [enabled: true, code_ttl_seconds: 600, user_code_length: 8, poll_interval_seconds: 5],
+          scopes_supported: ["read"],
+          client_id: & &1.id,
+          device_code_max_entries_per_client: 1
+      }
+
+      owner = self()
+
+      hook(fn phase, operation, args, result ->
+        case {Process.get(:round4_role), phase, operation} do
+          {:first, :after, :one} ->
+            if match?(%Ecto.Query{from: %{source: {"attesto_device_codes", _}}}, hd(args)), do: pause(owner, :counted)
+
+          {:second, :before, :transaction} ->
+            %{rows: [[backend]]} = Repo.query!("SELECT pg_backend_pid()")
+            send(owner, {:second_backend, backend})
+
+          _other ->
+            :ok
+        end
+
+        result
+      end)
+
+      request = %DeviceAuthorization.Request{
+        client: %{id: "client"},
+        client_auth_method: :client_secret_basic,
+        params: %{"scope" => "read"},
+        dpop_input: %{}
+      }
+
+      first = task(config, :first, fn -> DeviceAuthorization.request(config, request) end)
+      assert_receive {:counted, pid, _backend}, 5000
+      second = task(config, :second, fn -> DeviceAuthorization.request(config, request) end)
+      assert_receive {:second_backend, second_backend}, 5000
+      status = wait_for_lock_or_result(second_backend, second.ref)
       send(pid, :continue)
-      assert {:ok, {:ok, 2}} = Task.await(revoke, 10_000)
-      assert is_integer(Task.await(redact, 10_000))
+
+      assert {:ok, _issued} = Task.await(first, 10_000)
+      assert status == :waiting
+      assert {:error, %OAuthError{error: :temporarily_unavailable, status: 503}} = Task.await(second, 10_000)
+      assert Repo.aggregate(DeviceCode, :count, prefix: ctx.prefix) == 1
     end)
   end
 

@@ -286,18 +286,25 @@ defmodule AttestoPhoenix.AuthorizationServer.DeviceAuthorization do
 
   defp admit_and_issue(store, config, client_id, issue_fun) do
     if Code.ensure_loaded?(store) and function_exported?(store, :live_pending_counts, 2) do
-      now = System.system_time(:second)
-
-      case store.live_pending_counts(client_id, now) do
-        {:ok, %{total: total, client: per_client}}
-        when total >= config.device_code_max_entries or per_client >= config.device_code_max_entries_per_client ->
-          {:error, :capacity}
-
-        {:ok, %{total: _total, client: _per_client}} ->
-          issue_fun.()
-      end
+      with_admission_lock(store, fn -> issue_below_capacity(store, config, client_id, issue_fun) end)
     else
       issue_fun.()
+    end
+  end
+
+  # Without the lock, concurrent requests read the same count and all pass.
+  defp with_admission_lock(store, fun) do
+    if function_exported?(store, :with_admission_lock, 1), do: store.with_admission_lock(fun), else: fun.()
+  end
+
+  defp issue_below_capacity(store, config, client_id, issue_fun) do
+    case store.live_pending_counts(client_id, System.system_time(:second)) do
+      {:ok, %{total: total, client: per_client}}
+      when total >= config.device_code_max_entries or per_client >= config.device_code_max_entries_per_client ->
+        {:error, :capacity}
+
+      {:ok, %{total: _total, client: _per_client}} ->
+        issue_fun.()
     end
   end
 
