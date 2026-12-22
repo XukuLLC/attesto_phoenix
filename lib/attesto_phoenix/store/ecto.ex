@@ -1,7 +1,7 @@
 defmodule AttestoPhoenix.Store.Ecto do
   @moduledoc false
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [exclude: 2, from: 2]
 
   alias AttestoPhoenix.Config
   alias AttestoPhoenix.Store.Sweeper
@@ -14,6 +14,54 @@ defmodule AttestoPhoenix.Store.Ecto do
     repo = Config.ecto_repo!()
     Sweeper.check_running_for_store(repo, prefix)
     {repo, prefix}
+  end
+
+  @doc """
+  Take the transaction-scoped advisory lock `(namespace, hashtext(key))`.
+
+  Each distinct lock occupies an entry in PostgreSQL's shared lock table until
+  the transaction ends, so a transaction must not take one per row of an
+  unbounded result.
+  """
+  @spec advisory_xact_lock!(module(), integer(), String.t()) :: :ok
+  def advisory_xact_lock!(repo, namespace, key) when is_atom(repo) and is_integer(namespace) and is_binary(key) do
+    repo.query!(
+      "SELECT pg_advisory_xact_lock($1::int4, hashtext($2))",
+      [namespace, key],
+      log: false,
+      telemetry_event: nil
+    )
+
+    :ok
+  end
+
+  @doc """
+  The quoted, prefix-qualified name of `schema`'s table, for SQL that takes no
+  bound parameters (`LOCK TABLE`).
+  """
+  @spec quoted_table(module(), String.t() | nil) :: String.t()
+  def quoted_table(schema, prefix) when is_atom(schema) do
+    Config.validate_schema_prefix!(prefix)
+    table = ~s("#{schema.__schema__(:source)}")
+    if prefix, do: ~s("#{prefix}".#{table}), else: table
+  end
+
+  @doc """
+  Narrow an `update_all` or `delete_all` query to the matching rows that no
+  other transaction has locked, and lock those rows. `key` is the table's
+  unique key.
+
+  The statement never waits for a row lock, so housekeeping that uses it cannot
+  deadlock with a request. Row locks are stored in the rows, so the number of
+  rows is not bounded by PostgreSQL's shared lock table. A skipped row still
+  matches on the next pass.
+  """
+  @spec skip_locked(Ecto.Query.t(), atom()) :: Ecto.Query.t()
+  def skip_locked(%Ecto.Query{} = query, key) when is_atom(key) do
+    available =
+      from(r in exclude(query, :update), select: field(r, ^key), lock: "FOR UPDATE SKIP LOCKED")
+
+    from(r in query, where: field(r, ^key) in subquery(available))
   end
 
   @doc """

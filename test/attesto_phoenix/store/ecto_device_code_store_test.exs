@@ -328,6 +328,20 @@ defmodule AttestoPhoenix.Store.EctoDeviceCodeStoreTest do
     assert {:ok, %{total: 2, client: 0}} = Store.live_pending_counts("cli-3", now)
   end
 
+  test "a user_code collision leaves the admission transaction usable for the retry" do
+    taken = put()
+    record = %{taken | device_code_hash: "dch-retry"}
+    free = unique_user_code()
+
+    assert :ok =
+             Store.with_admission_lock(fn ->
+               assert {:error, :user_code_taken} = Store.put(record)
+               Store.put(%{record | user_code: free})
+             end)
+
+    assert {:ok, %{device_code_hash: "dch-retry"}} = Store.lookup_user_code(free)
+  end
+
   test "DeviceAuthorization enforces per-client and overall pending caps on EctoDeviceCodeStore" do
     cfg =
       Config.new(

@@ -151,8 +151,7 @@ defmodule AttestoPhoenix.ClientIdMetadata.Cache.Ecto do
   end
 
   defp lock_cache(repo, prefix) do
-    Config.validate_schema_prefix!(prefix)
-    table = if prefix, do: ~s("#{prefix}"."attesto_client_id_metadata"), else: ~s("attesto_client_id_metadata")
+    table = StoreEcto.quoted_table(ClientIdMetadata, prefix)
     repo.query!("LOCK TABLE #{table} IN SHARE ROW EXCLUSIVE MODE", [], log: false, telemetry_event: nil)
   end
 

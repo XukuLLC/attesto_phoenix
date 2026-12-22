@@ -36,6 +36,11 @@ defmodule AttestoPhoenix.Store.EctoRefreshStore do
   @app :attesto_phoenix
   @advisory_lock_namespace 0x4154_5246
   @max_migration_family_rows 10_000
+  # Inside a caller's transaction every family lock is held until that
+  # transaction ends. PostgreSQL's shared lock table holds about
+  # max_locks_per_transaction * max_connections entries for the whole server
+  # (6,400 by default), so a larger revocation locks the tables instead.
+  @max_transaction_family_locks 1_000
   @valid_deadline_sql "jsonb_typeof(?->'retry_until') = 'number' AND " <>
                         "(?->>'retry_until') ~ '^-{0,1}(0|[1-9][0-9]*)$' AND " <>
                         "(?->'retry_until') >= to_jsonb(0::numeric) AND " <>
@@ -298,6 +303,13 @@ defmodule AttestoPhoenix.Store.EctoRefreshStore do
   The matching family ids are read first, then each is revoked through
   `revoke_family/1`: locked, tombstoned, and its rows removed. Called inside a
   caller's transaction, all of it commits or rolls back with that transaction.
+
+  Inside a caller's transaction, more than 1,000 matching families are revoked
+  together under an `EXCLUSIVE` lock on the revocation and refresh-token tables
+  instead of one lock per family, which would exhaust PostgreSQL's shared lock
+  table. Refresh-token issuance, rotation and revocation wait until that
+  transaction ends, so commit it promptly. Reads are not blocked.
+
   The session identifier is matched inside the `claims` JSONB column under the
   criteria's `:sid_claim` key, not a dedicated column, so it needs no
   migration.
@@ -319,10 +331,46 @@ defmodule AttestoPhoenix.Store.EctoRefreshStore do
         {:ok, 0}
 
       query ->
-        family_ids = query |> repo().all(prefix: prefix, log: false, telemetry_event: nil) |> Enum.sort()
-        Enum.each(family_ids, &revoke_family/1)
-        {:ok, length(family_ids)}
+        repo = repo()
+        family_ids = matching_family_ids(repo, query, prefix)
+
+        if length(family_ids) > @max_transaction_family_locks and repo.in_transaction?(),
+          do: revoke_under_table_lock(repo, query, prefix),
+          else: revoke_each(family_ids)
     end
+  end
+
+  defp matching_family_ids(repo, query, prefix) do
+    query |> repo.all(prefix: prefix, log: false, telemetry_event: nil) |> Enum.sort()
+  end
+
+  defp revoke_each(family_ids) do
+    Enum.each(family_ids, &revoke_family/1)
+    {:ok, length(family_ids)}
+  end
+
+  # EXCLUSIVE conflicts with the row locks and writes every rotation, insert and
+  # revocation takes, including those of a node that predates this path, and is
+  # one lock-table entry per table. The revocation table comes first because
+  # revoke_rows!/2 writes it first. The families are read again under the lock:
+  # a concurrent revocation may have removed some, and a concurrent grant may
+  # have committed another.
+  defp revoke_under_table_lock(repo, query, prefix) do
+    Sweeper.check_running_for_store(repo, prefix)
+    opts = [prefix: prefix, log: false, telemetry_event: nil]
+    tables = Enum.map_join([RefreshFamilyRevocation, RefreshToken], ", ", &StoreEcto.quoted_table(&1, prefix))
+    repo.query!("LOCK TABLE #{tables} IN EXCLUSIVE MODE", [], log: false, telemetry_event: nil)
+
+    family_ids = matching_family_ids(repo, query, prefix)
+    revoked_at = DateTime.utc_now() |> DateTime.truncate(:second)
+    rows = from(r in RefreshToken, where: r.family_id in ^family_ids)
+
+    tombstones =
+      from(r in rows, distinct: true, select: %{family_id: r.family_id, revoked_at: type(^revoked_at, :utc_datetime)})
+
+    repo.insert_all(RefreshFamilyRevocation, tombstones, [on_conflict: :nothing, conflict_target: [:family_id]] ++ opts)
+    repo.delete_all(rows, opts)
+    {:ok, length(family_ids)}
   end
 
   @doc false
@@ -448,55 +496,18 @@ defmodule AttestoPhoenix.Store.EctoRefreshStore do
         ]
       )
 
-    {:ok, count} =
-      repo.transaction(
-        fn ->
-          # Take family locks before row locks, in the same order as bulk revocation.
-          # Limit updates to the selected rows: newly eligible rows wait for the
-          # next pass rather than entering an UPDATE without an ordered lock.
-          candidates =
-            from(r in RefreshToken,
-              where:
-                r.id in (modern |> exclude(:update) |> select([r], r.id) |> subquery()) or
-                  r.id in (malformed |> exclude(:update) |> select([r], r.id) |> subquery()),
-              select: {r.family_id, r.id}
-            )
+    # Redaction only rewrites a retry state whose deadline has passed, so it
+    # takes row locks and no family lock. A locked row belongs to a rotation or
+    # revocation in progress; it is left for the next pass. A row redacted by
+    # the first statement no longer matches the second.
+    redact(repo, modern, prefix) + redact(repo, malformed, prefix)
+  end
 
-          rows = repo.all(candidates, prefix: prefix, log: false, telemetry_event: nil)
-          rows |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort() |> Enum.each(&lock_family!(repo, &1))
-          ids = Enum.map(rows, &elem(&1, 1))
-
-          repo.all(
-            from(r in RefreshToken,
-              where: r.id in ^ids,
-              order_by: [asc: r.family_id, asc: r.id],
-              lock: "FOR UPDATE",
-              select: r.id
-            ),
-            prefix: prefix,
-            log: false,
-            telemetry_event: nil
-          )
-
-          {modern_count, _} =
-            repo.update_all(from(r in modern, where: r.id in ^ids), [],
-              prefix: prefix,
-              log: false,
-              telemetry_event: nil
-            )
-
-          {legacy_count, _} =
-            repo.update_all(from(r in malformed, where: r.id in ^ids), [],
-              prefix: prefix,
-              log: false,
-              telemetry_event: nil
-            )
-
-          modern_count + legacy_count
-        end,
-        log: false,
-        telemetry_event: nil
-      )
+  defp redact(repo, query, prefix) do
+    {count, _} =
+      query
+      |> StoreEcto.skip_locked(:id)
+      |> repo.update_all([], prefix: prefix, log: false, telemetry_event: nil)
 
     count
   end
@@ -995,16 +1006,7 @@ defmodule AttestoPhoenix.Store.EctoRefreshStore do
 
   defp insert_error(_), do: :invalid_rotation
 
-  defp lock_family!(family_id), do: lock_family!(repo(), family_id)
-
-  defp lock_family!(repo, family_id) do
-    repo.query!(
-      "SELECT pg_advisory_xact_lock($1::int4, hashtext($2))",
-      [@advisory_lock_namespace, family_id],
-      log: false,
-      telemetry_event: nil
-    )
-  end
+  defp lock_family!(family_id), do: StoreEcto.advisory_xact_lock!(repo(), @advisory_lock_namespace, family_id)
 
   defp token_hash(token), do: Attesto.Secret.hash(token)
 

@@ -790,6 +790,13 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.MigrationIntegrationTest do
       }
 
       assert :ok = EctoDeviceCodeStore.put(device)
+
+      # Sandboxed tests run in a transaction; this one does not.
+      refute TestRepo.in_transaction?()
+
+      assert {:error, :user_code_taken} =
+               EctoDeviceCodeStore.put(%{device | device_code_hash: "generated-device-collision-#{now}"})
+
       assert {:ok, _} = EctoDeviceCodeStore.get(device.device_code_hash)
 
       logout = %{

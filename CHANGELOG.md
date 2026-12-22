@@ -6,6 +6,41 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [Unreleased]
+
+### Fixed
+
+- A sweep no longer takes one PostgreSQL advisory lock per refresh family while
+  it redacts expired retry state. Since 4.11.0 those locks were held in one
+  transaction, so a sweep with more families to redact than the server's shared
+  lock table had room for failed with `out_of_memory` (SQLSTATE 53200). With
+  default PostgreSQL settings, 12,000 families succeeded and 15,000 failed.
+  Redaction runs first, so a failed sweep deleted no expired rows from any
+  table, every later sweep failed the same way, and token requests made during
+  a sweep could fail with the same error. Redaction now takes row locks only,
+  which the shared lock table does not limit. The first sweep after the upgrade
+  clears an existing backlog.
+- Sweeps skip rows that another transaction has locked and handle them on a
+  later sweep. Before, a sweep could deadlock with
+  `AttestoPhoenix.Revocation` called inside a host transaction; PostgreSQL then
+  cancelled one of the two, which could be the revocation.
+- `AttestoPhoenix.Store.EctoDeviceCodeStore` enforces
+  `:device_code_max_entries` and `:device_code_max_entries_per_client` under
+  concurrent requests. Before, simultaneous device authorization requests read
+  the same count and could all be stored. The count and the insert now run
+  under one advisory lock per table, shared by every node. During a rolling
+  deploy, a node still on an earlier version does not take that lock, so the
+  caps are exact once every node is upgraded.
+- `AttestoPhoenix.Revocation` can revoke any number of refresh families inside
+  a host transaction. Before, it held one advisory lock per family until the
+  transaction ended and failed with `out_of_memory` at about the same size as
+  the sweep. Above 1,000 matching families it now locks the refresh-token and
+  revocation tables in `EXCLUSIVE` mode instead. Other refresh-token writes
+  wait until the host transaction ends, so commit it promptly; reads are not
+  blocked. The database role must be allowed to take that lock: `UPDATE`,
+  `DELETE` or `TRUNCATE` on both tables. Calls outside a transaction, and
+  smaller ones, still lock one family at a time.
+
 ## [5.5.0] - 2026-12-16
 
 ### Security
