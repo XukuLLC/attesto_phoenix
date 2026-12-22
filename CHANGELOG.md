@@ -8,6 +8,25 @@ defaults in a minor release.
 
 ## [Unreleased]
 
+## [5.5.1] - 2026-12-22
+
+### Security
+
+- Requires `plug >= 1.21.0 and < 2.0.0` (was `>= 1.20.6`). Plug 1.21.0 fixes
+  CVE-2026-155471, where other users of the same machine could read uploaded
+  files in a shared temporary directory. AttestoPhoenix accepts no uploads; a
+  host application that does was affected.
+
+### Changed
+
+- Plug 1.21.0 lowers two `Plug.Parsers` defaults for the whole host endpoint.
+  JSON bodies are limited to 1 MB (was 8 MB). In multipart requests, `:length`
+  now covers only the parts kept in memory, with a 1 MB default (was 8 MB), and
+  the new `:file_length` limits uploaded files, with an 8 MB default. A host
+  that accepts larger bodies must set these options on its `Plug.Parsers`. A
+  host that sets only `:length` for multipart keeps that limit for files and
+  gets a warning until it sets `:file_length` as well.
+
 ### Fixed
 
 - A sweep no longer takes one PostgreSQL advisory lock per refresh family while

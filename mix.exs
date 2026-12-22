@@ -22,7 +22,7 @@ defmodule AttestoPhoenix.MixProject do
   alias AttestoPhoenix.Store.PAR.ETS
   alias AttestoPhoenix.Store.Sweeper
 
-  @version "5.5.0"
+  @version "5.5.1"
   @url "https://github.com/XukuLLC/attesto_phoenix"
   @maintainers ["Neil Berkman"]
   @attesto_requirement ">= 2.40.0 and < 3.0.0"
@@ -142,7 +142,7 @@ defmodule AttestoPhoenix.MixProject do
       {:open_api_spex, "~> 3.0", optional: true},
       # Plug behaviours for the protected-resource plugs (also a Phoenix
       # transitive dependency).
-      {:plug, ">= 1.20.6 and < 2.0.0"},
+      {:plug, ">= 1.21.0 and < 2.0.0"},
       # Called directly for the interaction view token and the refresh
       # successor ciphertext, and otherwise resolved only through plug and
       # phoenix, whose requirements admit 2.2.0. Releases before 2.2.1 raise
