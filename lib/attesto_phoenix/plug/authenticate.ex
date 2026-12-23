@@ -178,7 +178,7 @@ defmodule AttestoPhoenix.Plug.Authenticate do
         assign_principal(conn, config, claims_key, opts, resource_metadata)
 
       {:halt, conn} ->
-        conn
+        Plug.Conn.halt(conn)
     end
   end
 
@@ -207,12 +207,13 @@ defmodule AttestoPhoenix.Plug.Authenticate do
       {:error, :not_found} ->
         emit_denied(config, conn, :invalid_token)
 
-        OAuthError.unauthorized(
-          conn,
+        conn
+        |> OAuthError.unauthorized(
           ProtectedResource.scheme_of(claims),
           "invalid_token",
           error_opts(config, opts, resource_metadata, [])
         )
+        |> Plug.Conn.halt()
 
       _invalid ->
         raise RuntimeError, ":load_principal callback violated its return contract"

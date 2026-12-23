@@ -388,7 +388,7 @@ if Code.ensure_loaded?(Plug.Conn) do
     defp do_send_error(conn, config, status, body) do
       case config_callback(config, :send_error) do
         nil -> default_send_error(conn, status, body)
-        callback -> Callback.invoke(callback, [conn, status, body])
+        callback -> Callback.invoke_send_error(callback, [conn, status, body])
       end
     end
 

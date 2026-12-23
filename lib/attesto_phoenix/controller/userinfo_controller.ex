@@ -233,7 +233,7 @@ defmodule AttestoPhoenix.Controller.UserinfoController do
   end
 
   defp send_scope_error(conn, %Config{send_error: callback}, body) do
-    Callback.invoke(callback, [conn, 403, body])
+    Callback.invoke_send_error(callback, [conn, 403, body])
   end
 
   defp resource_metadata_param(url) when is_binary(url), do: [{"resource_metadata", url}]

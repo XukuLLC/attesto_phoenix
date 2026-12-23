@@ -29,7 +29,7 @@ defmodule AttestoPhoenix.DenialAudit do
   end
 
   defp send_response(conn, status, body, transport) when is_function(transport, 3) or is_tuple(transport) do
-    Callback.invoke(transport, [conn, status, body])
+    Callback.invoke_send_error(transport, [conn, status, body])
   end
 
   defp send_response(conn, status, body, _transport) do

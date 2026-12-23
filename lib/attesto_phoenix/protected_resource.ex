@@ -95,8 +95,8 @@ defmodule AttestoPhoenix.ProtectedResource do
         DenialAudit.emit(config, conn, :insecure_transport)
 
         {:halt,
-         OAuthError.unauthorized(
-           conn,
+         conn
+         |> OAuthError.unauthorized(
            :bearer,
            "invalid_token",
            error_opts(
@@ -104,7 +104,8 @@ defmodule AttestoPhoenix.ProtectedResource do
              resource_metadata,
              Keyword.put(error_overrides, :description, "TLS required")
            )
-         )}
+         )
+         |> Plug.Conn.halt()}
     end
   end
 
@@ -119,12 +120,13 @@ defmodule AttestoPhoenix.ProtectedResource do
   def invalid_token(%Plug.Conn{} = conn, %Config{} = config, resource_metadata, claims, error_overrides \\ []) do
     DenialAudit.emit(config, conn, :invalid_token)
 
-    OAuthError.unauthorized(
-      conn,
+    conn
+    |> OAuthError.unauthorized(
       scheme_of(claims),
       "invalid_token",
       error_opts(config, resource_metadata, error_overrides)
     )
+    |> Plug.Conn.halt()
   end
 
   @doc "Build the options consumed by `Attesto.Plug.Authenticate`."

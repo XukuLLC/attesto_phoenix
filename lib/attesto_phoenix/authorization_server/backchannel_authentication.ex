@@ -21,8 +21,10 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
      `:authenticate_ciba_user` callback (CIBA §7.1: the user is identified
      BEFORE the acknowledgement is returned) - which also verifies any
      `user_code`;
-  6. minting the `auth_req_id` via `Attesto.CIBA.issue/4`; and
-  7. kicking off the out-of-band authentication through the host
+  6. applying that user's `:authorize_subject_scope` ceiling, so the stored
+     request carries only the scope it allows;
+  7. minting the `auth_req_id` via `Attesto.CIBA.issue/4`; and
+  8. kicking off the out-of-band authentication through the host
      `:notify_ciba_user` callback, fire-and-forget so the acknowledgement never
      waits on it.
 
@@ -33,7 +35,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
   """
 
   alias Attesto.{CIBA, ResourceIndicator}
-  alias AttestoPhoenix.AuthorizationServer.DefaultResource
+  alias AttestoPhoenix.AuthorizationServer.{DefaultResource, ScopeAuthorization}
   alias AttestoPhoenix.{Callback, ClientIdMetadata, Config, OAuthError, ReplayClaim}
 
   require Logger
@@ -81,6 +83,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
          :ok <- authorize_resource(config, request.client, validated),
          :ok <- guard_replay(config, validated),
          {:ok, subject} <- resolve_user(config, validated),
+         {:ok, validated} <- authorize_subject(config, request.client, validated, subject),
          {:ok, issued} <- issue(config, store, validated, subject) do
       notify(config, issued.auth_req_id, validated, subject)
       {:ok, acknowledgement(issued)}
@@ -272,6 +275,22 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthentication do
               "AttestoPhoenix.Config :authenticate_ciba_user callback violated its return contract"
     end
   end
+
+  # The user is known here, so their ceiling applies before the request is
+  # stored: the host's approval screen and the token see only what it allows.
+  defp authorize_subject(config, client, %CIBA.Request{scope: scope, resource: resources} = request, subject) do
+    with {:ok, granted} <-
+           ScopeAuthorization.authorize_subject(config, client, %{subject: subject}, scope, resources),
+         :ok <- require_openid(granted) do
+      {:ok, %{request | scope: granted}}
+    else
+      {:error, reason} ->
+        {:error, error(reason, "the requested scope or resource is not allowed for this end-user")}
+    end
+  end
+
+  # CIBA Core §7.1: an authentication request without `openid` is not valid.
+  defp require_openid(granted), do: if("openid" in granted, do: :ok, else: {:error, :invalid_scope})
 
   defp issue(config, store, %CIBA.Request{} = request, subject) do
     opts = Config.ciba(config)

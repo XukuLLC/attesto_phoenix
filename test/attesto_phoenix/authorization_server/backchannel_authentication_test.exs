@@ -91,6 +91,49 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthenticationTest do
                CIBA.redeem(Store, ack.auth_req_id, %{client_id: "cli-1"}, [])
     end
 
+    test ":authorize_subject_scope narrows the stored request before the host is notified" do
+      parent = self()
+
+      config =
+        config(
+          authorize_subject_scope: fn client, subject, scope, resources ->
+            send(parent, {:ceiling, client.id, subject, scope, resources})
+            {:ok, scope -- ["admin"]}
+          end,
+          notify_ciba_user: fn _id, request, _subject ->
+            send(parent, {:notified, request.scope})
+            :ok
+          end
+        )
+
+      params = %{"scope" => "openid admin", "login_hint" => "alice@example.test"}
+      assert {:ok, ack} = BackchannelAuthentication.request(config, request(poll_client(), params))
+      assert_received {:ceiling, "cli-1", %{subject: "user:alice"}, ["openid", "admin"], []}
+      assert_receive {:notified, ["openid"]}
+      assert {:ok, %{scope: ["openid"]}} = CIBA.lookup(Store, ack.auth_req_id)
+    end
+
+    test "an :authorize_subject_scope refusal, or a result without openid, issues nothing" do
+      parent = self()
+
+      for {result, code} <- [
+            {{:error, :invalid_scope}, "invalid_scope"},
+            {{:error, :invalid_target}, "invalid_target"},
+            {{:ok, ["profile"]}, "invalid_scope"}
+          ] do
+        config =
+          config(
+            authorize_subject_scope: fn _client, _subject, _scope, _resources -> result end,
+            notify_ciba_user: fn _id, _request, _subject -> send(parent, :notified) end
+          )
+
+        params = %{"scope" => "openid profile", "login_hint" => "alice@example.test"}
+        assert {:error, error} = BackchannelAuthentication.request(config, request(poll_client(), params))
+        assert to_string(error.error) == code
+        refute_receive :notified, 50
+      end
+    end
+
     test "the default unsigned policy works without replay storage" do
       config = config(replay_check: nil)
 

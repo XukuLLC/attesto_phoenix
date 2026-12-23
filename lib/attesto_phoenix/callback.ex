@@ -27,6 +27,24 @@ defmodule AttestoPhoenix.Callback do
     do: apply(module, fun, args ++ extra)
 
   @doc """
+  Invoke a `:send_error` transport hook and halt the connection it returns.
+
+  A refusal is final whether or not the host's hook calls `Plug.Conn.halt/1`:
+  the plugs tell a refused request from an accepted one by the halted
+  connection. A hook that returns something other than a `Plug.Conn` raises.
+  """
+  @spec invoke_send_error(callback(), [any()]) :: Plug.Conn.t()
+  def invoke_send_error(callback, args) when is_list(args) do
+    case invoke(callback, args) do
+      %Plug.Conn{} = conn ->
+        Plug.Conn.halt(conn)
+
+      _other ->
+        raise ArgumentError, "#{inspect(__MODULE__)}: :send_error callback must return a Plug.Conn"
+    end
+  end
+
+  @doc """
   Invoke `callback` with `args`, returning `default` when `callback` is `nil`.
   """
   @spec invoke(callback() | nil, [any()], any()) :: any()

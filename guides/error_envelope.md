@@ -36,6 +36,11 @@ end
 Do not drop the RFC status: a token error is `400`/`401` for a reason
 (RFC 6749 §5.2), and clients branch on it.
 
+The hook only renders the response. The library halts the connection the hook
+returns, so a refused request never reaches the next plug or the controller
+action whether or not the hook calls `Plug.Conn.halt/1`. The hook must return
+a `Plug.Conn`; anything else raises.
+
 ## `:www_authenticate` - write the challenge header
 
 `(conn, challenge_string -> conn)`. RFC 6749 §5.2 and RFC 6750 §3 require a

@@ -19,7 +19,12 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationController do
       `view` is a map `%{stage, user_code, pending}` where `stage` is
       `:prompt` (ask the user to enter/confirm the code — `pending` is the
       `Attesto.DeviceCodeStore.pending_view()` or `nil`), `:approved`,
-      `:denied`, or `:invalid` (unknown/expired/already-decided code).
+      `:denied`, or `:invalid` (unknown/expired/already-decided code, or a
+      request `:authorize_subject_scope` refuses for this user).
+
+  When `:authorize_subject_scope` is configured it applies here as it does at
+  the authorization endpoint: `pending.scope` is what the signed-in user may
+  grant, and approval grants no more than that.
 
   ## No auto-approval (RFC 8628 §3.3.1 / §5.4)
 
@@ -46,7 +51,8 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationController do
 
   alias Attesto.DeviceCode
   alias Attesto.Scope
-  alias AttestoPhoenix.{Callback, Config}
+  alias AttestoPhoenix.AuthorizationServer.ScopeAuthorization
+  alias AttestoPhoenix.{Callback, ClientIdMetadata, Config}
 
   @spec verify(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def verify(conn, params) do
@@ -78,13 +84,15 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationController do
     case {conn.method, decision} do
       {"POST", "approve"} -> approve(conn, config, store, subject, user_code)
       {"POST", "deny"} -> deny(conn, config, store, user_code)
-      _ -> prompt(conn, config, store, user_code)
+      _ -> prompt(conn, config, store, subject, user_code)
     end
   end
 
   defp approve(conn, config, store, subject, user_code) do
-    with {:ok, pending_scope} <- pending_scope(config, store, user_code),
-         {:ok, scope} <- approved_scope(subject, pending_scope),
+    with {:ok, view} <- pending_request(config, store, user_code),
+         {:ok, host_scope} <- approved_scope(subject, view.scope),
+         {:ok, %{scope: ceiling}} <- apply_subject_ceiling(config, subject, view),
+         scope = Enum.filter(host_scope, &(&1 in ceiling)),
          approval = device_approval(subject, scope),
          :ok <- approve_device_code(config, store, user_code, approval) do
       render_stage(conn, config, :approved, user_code, nil)
@@ -126,28 +134,52 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationController do
 
   # No decision yet: show the confirm screen with the pending request the user is
   # about to authorize (or just the code-entry prompt when no/invalid code).
-  defp prompt(conn, config, _store, nil), do: render_stage(conn, config, :prompt, nil, nil)
+  defp prompt(conn, config, _store, _subject, nil), do: render_stage(conn, config, :prompt, nil, nil)
 
   # RFC 8628 §3.5: an expired device code can no longer be approved (approval
   # re-checks expiry in the store), so the page reports it as invalid rather
   # than asking the user to confirm a request that cannot complete. Store
   # lookups do not filter on expiry, so the check is made here.
-  defp prompt(conn, config, store, user_code) do
+  defp prompt(conn, config, store, subject, user_code) do
     with {:ok, view} <- lookup_device_code(config, store, user_code),
-         :ok <- DeviceCode.decision_available?(view, System.system_time(:second)) do
+         :ok <- DeviceCode.decision_available?(view, System.system_time(:second)),
+         {:ok, view} <- apply_subject_ceiling(config, subject, view) do
       render_stage(conn, config, :prompt, user_code, view)
     else
       _ -> render_stage(conn, config, :invalid, user_code, nil)
     end
   end
 
-  defp pending_scope(_config, _store, nil), do: {:error, :invalid_user_code}
+  # The signed-in user's `:authorize_subject_scope` ceiling, as at the
+  # authorization endpoint. The prompt shows the narrowed scope and approval
+  # grants no more than it. The client is loaded only when a ceiling is set.
+  defp apply_subject_ceiling(config, subject, view) do
+    with callback when not is_nil(callback) <- Config.authorize_subject_scope_fun(config),
+         {:ok, client} <- load_client(config, view.client_id),
+         {:ok, scope} <- ScopeAuthorization.authorize_subject(config, client, subject, view.scope, view.resource) do
+      {:ok, %{view | scope: scope}}
+    else
+      nil -> {:ok, view}
+      {:error, _reason} = error -> error
+    end
+  end
 
-  defp pending_scope(config, store, user_code) do
+  defp load_client(config, client_id) when is_binary(client_id) do
+    case ClientIdMetadata.load_host_client(config, client_id) do
+      {:ok, client} -> {:ok, client}
+      _refused -> {:error, :invalid_client}
+    end
+  end
+
+  defp load_client(_config, _client_id), do: {:error, :invalid_client}
+
+  defp pending_request(_config, _store, nil), do: {:error, :invalid_user_code}
+
+  defp pending_request(config, store, user_code) do
     with {:ok, view} <- lookup_device_code(config, store, user_code),
          true <- valid_pending_scope?(view),
          :ok <- DeviceCode.decision_available?(view, System.system_time(:second)) do
-      {:ok, view.scope}
+      {:ok, view}
     else
       :error -> {:error, :not_found}
       {:error, :invalid_user_code} = error -> error

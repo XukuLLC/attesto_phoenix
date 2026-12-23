@@ -152,6 +152,33 @@ defmodule AttestoPhoenix.OAuthErrorTest do
     end
   end
 
+  describe "a :send_error callback that sends without halting" do
+    test "every helper still halts the connection" do
+      send_error = fn conn, status, body -> Plug.Conn.send_resp(conn, status, JSON.encode!(body)) end
+      base = conn(config: config(send_error: send_error))
+
+      refusals = [
+        OAuthError.render(base, OAuthError.new(:invalid_request)),
+        OAuthError.unauthorized(base, :bearer, "invalid_token"),
+        OAuthError.use_dpop_nonce(base, "nonce-1"),
+        OAuthError.insufficient_scope(base, ["read:reports"])
+      ]
+
+      for refused <- refusals do
+        assert refused.state == :sent
+        assert refused.halted
+      end
+    end
+
+    test "a callback that returns something other than a connection raises" do
+      base = conn(config: config(send_error: fn _conn, _status, _body -> :ok end))
+
+      assert_raise ArgumentError, ~r/must return a Plug.Conn/, fn ->
+        OAuthError.unauthorized(base, :bearer, "invalid_token")
+      end
+    end
+  end
+
   describe "unauthorized/4 (RFC 6750 §3 / RFC 9449 §7.1 challenges)" do
     test "emits a Bearer challenge with error and description" do
       conn =

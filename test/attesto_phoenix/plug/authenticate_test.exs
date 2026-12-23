@@ -853,6 +853,19 @@ defmodule AttestoPhoenix.Plug.AuthenticateTest do
     assert ["Bearer " <> _] = get_resp_header(conn, "www-authenticate")
   end
 
+  test "a configured error transport that sends without halting cannot let a refused request continue",
+       %{config: config} do
+    config = %{config | send_error: fn conn, status, body -> send_resp(conn, status, JSON.encode!(body)) end}
+
+    conn =
+      :get
+      |> conn("/reports")
+      |> Authenticate.call(Authenticate.init(config: config))
+
+    assert conn.status == 401
+    assert conn.halted
+  end
+
   test "normalizes {module, function} cert_der callbacks before calling core", %{config: config} do
     der = self_signed_cert_der()
     {:ok, thumbprint} = Attesto.MTLS.compute_thumbprint(der)

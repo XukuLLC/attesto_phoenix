@@ -2279,6 +2279,11 @@ This callback runs after authentication on every authorization pass, including
 resume with a different signed-in principal. Consent and the issued code receive
 the narrowed scope. It cannot add scopes, including when scope is empty.
 
+The same ceiling applies to the device grant and CIBA. For the device grant,
+`subject` is the map from `:authenticate_device_user`; the verification page
+shows the narrowed scope and approval grants no more than it. For CIBA it runs
+before the request is stored, and `subject` is only `%{subject: sub}`.
+
 ## Endpoint telemetry
 
 `AttestoPhoenix.Telemetry` emits privacy-safe `:telemetry` spans (`:start`,
