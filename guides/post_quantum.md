@@ -1,7 +1,7 @@
 # Post-quantum deployment (ML-DSA)
 
 `AttestoPhoenix` supports explicit opt-in RFC 9964 ML-DSA access-token issuance
-and verification on top of `attesto >= 2.40.0`, while keeping classical defaults
+and verification on top of `attesto >= 2.41.0`, while keeping classical defaults
 and client-facing artifacts unchanged unless explicitly configured.
 
 For key generation (`mix attesto.mldsa.generate`), runtime inventory

@@ -6,7 +6,7 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
-## [Unreleased]
+## [5.6.0] - 2026-12-23
 
 ### Security
 
@@ -21,6 +21,8 @@ defaults in a minor release.
   the authorization endpoint, so a signed-in user could approve a device request
   for a scope or resource their ceiling excludes, as long as the client was
   allowed to request it.
+- Requires `attesto >= 2.41.0 and < 3.0.0` (was `>= 2.40.0`), which halts the
+  refusals its own plugs render through a `:send_error` hook.
 
 ### Behavior change
 

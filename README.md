@@ -178,12 +178,12 @@ Add `attesto_phoenix` to your dependencies:
 ```elixir
 def deps do
   [
-    {:attesto_phoenix, "~> 5.5"}
+    {:attesto_phoenix, "~> 5.6"}
   ]
 end
 ```
 
-Requires `attesto >= 2.40.0 and < 3.0.0`.
+Requires `attesto >= 2.41.0 and < 3.0.0`.
 
 For `prompt=login`, the authentication callback must return `auth_time` at or
 later than `auth_opts.parked_at` on an interaction resume. Fresh requests allow
@@ -242,7 +242,7 @@ not a runtime dependency of this package:
 ```elixir
 def deps do
   [
-    {:attesto_phoenix, "~> 5.5"},
+    {:attesto_phoenix, "~> 5.6"},
     {:igniter, "~> 0.6", only: [:dev], runtime: false}
   ]
 end
