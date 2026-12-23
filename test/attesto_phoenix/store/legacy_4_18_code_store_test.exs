@@ -530,6 +530,7 @@ defmodule AttestoPhoenix.Store.Legacy418CodeStoreTest do
           keystore: EndpointKeystore,
           repo: TestRepo,
           load_client: &__MODULE__.endpoint_client/1,
+          verify_dummy_client_secret: fn _secret -> false end,
           verify_client_secret: fn _client, _secret -> false end,
           load_principal: fn _subject -> {:error, :not_found} end,
           client_id: fn %{id: id} -> id end,

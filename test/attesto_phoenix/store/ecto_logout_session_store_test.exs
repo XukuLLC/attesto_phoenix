@@ -57,6 +57,7 @@ defmodule AttestoPhoenix.Store.EctoLogoutSessionStoreTest do
       keystore: Keystore,
       repo: TestRepo,
       load_client: fn _client_id -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       load_principal: fn _subject -> {:error, :not_found} end,
       logout_session_store: Store,

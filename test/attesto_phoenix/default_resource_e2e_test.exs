@@ -98,6 +98,7 @@ defmodule AttestoPhoenix.DefaultResourceE2ETest do
   def client_redirect_uris(client), do: client["redirect_uris"]
   def client_public?(client), do: client["token_endpoint_auth_method"] == "none"
   def verify_client_secret(_client, _secret), do: false
+  def verify_dummy_client_secret(_secret), do: false
   def load_principal(_subject), do: {:error, :not_found}
 
   def authenticate_resource_owner(_conn, _request, _opts) do
@@ -153,8 +154,10 @@ defmodule AttestoPhoenix.DefaultResourceE2ETest do
       require_https: false,
       openid_provider: false,
       registration_enabled: true,
+      consent: fn _conn, _request, subject -> {:consented, subject} end,
       register_client: &__MODULE__.register_client/1,
       load_client: &__MODULE__.load_client/1,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: &__MODULE__.verify_client_secret/2,
       load_principal: &__MODULE__.load_principal/1,
       client_id: &__MODULE__.client_id/1,

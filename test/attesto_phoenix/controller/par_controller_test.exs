@@ -97,6 +97,7 @@ defmodule AttestoPhoenix.Controller.PARControllerTest do
         "public-1" -> {:ok, @public_client}
         _ -> {:error, :not_found}
       end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn
         %{secret: secret}, given -> secret == given
         _unknown, _given -> false

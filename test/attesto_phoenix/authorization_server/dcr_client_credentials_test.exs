@@ -79,10 +79,12 @@ defmodule AttestoPhoenix.AuthorizationServer.DcrClientCredentialsTest do
       keystore: :unused,
       repo: :unused,
       load_client: fn _id -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       load_principal: fn _subject -> {:error, :not_found} end,
       register_client: fn attrs -> {:ok, attrs} end,
       registration_enabled: true,
+      consent: fn _conn, _request, subject -> {:consented, subject} end,
       # client_credentials is registrable only by explicit host opt-in.
       registration_grant_types: ["authorization_code", "refresh_token", "client_credentials"],
       scopes_supported: ["read", "write"]
@@ -149,10 +151,12 @@ defmodule AttestoPhoenix.AuthorizationServer.DcrClientCredentialsTest do
       keystore: __MODULE__.Keystore,
       repo: StubRepo,
       load_client: fn _ -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _given -> false end,
       load_principal: fn _ -> {:error, :not_found} end,
       client_public?: fn _client -> false end,
       client_id: fn _client -> client_id end,
+      client_grant_types: fn _client -> ["client_credentials"] end,
       authorize_scope: fn _client, requested -> {:ok, requested} end,
       principal_kinds: [@client_kind],
       build_principal: build_principal
@@ -186,6 +190,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DcrClientCredentialsTest do
       repo: StubRepo,
       require_https: false,
       load_client: fn id -> if id == client_id, do: {:ok, client}, else: {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn
         %{secret: s}, given -> s == given
         _client, _given -> false
@@ -193,6 +198,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DcrClientCredentialsTest do
       client_public?: fn c -> Map.get(c, :public?, false) end,
       client_auth_method: fn c -> c.auth_method end,
       client_id: fn c -> c.id end,
+      client_grant_types: fn _client -> ["client_credentials"] end,
       authorize_scope: fn _client, requested -> {:ok, requested} end,
       load_principal: fn _ -> {:error, :not_found} end,
       replay_check: fn _key, _ttl -> :ok end,
@@ -241,6 +247,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DcrClientCredentialsTest do
           {:error, :not_found}
         end
       end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _given -> false end,
       client_public?: fn _client -> false end,
       client_auth_method: fn loaded -> loaded.auth_method end,

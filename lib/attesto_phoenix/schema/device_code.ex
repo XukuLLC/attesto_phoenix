@@ -117,25 +117,6 @@ defmodule AttestoPhoenix.Schema.DeviceCode do
     }
   end
 
-  @doc """
-  The non-consuming `Attesto.DeviceCodeStore.pending_view()` for the verification
-  page.
-
-  Deprecated because the Ecto store now builds this view directly.
-  """
-  @deprecated "to_pending_view/1 will be removed in AttestoPhoenix 6.0"
-  @spec to_pending_view(t()) :: Attesto.DeviceCodeStore.pending_view()
-  def to_pending_view(%__MODULE__{} = row) do
-    %{
-      user_code: row.user_code,
-      client_id: row.client_id,
-      scope: row.scope,
-      resource: row.resource,
-      status: row.status,
-      expires_at: datetime_to_unix(row.expires_at)
-    }
-  end
-
   defp canonical_data!(record) do
     Canonical.canonical_data!(record, @canonical_data_keys, @canonical_data_error, fn data ->
       valid_canonical_data?(data) and valid_record_envelope?(record)

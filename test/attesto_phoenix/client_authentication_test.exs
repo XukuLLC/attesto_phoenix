@@ -101,6 +101,7 @@ defmodule AttestoPhoenix.ClientAuthenticationTest do
         "revoked-1" -> {:error, :revoked}
         id -> Map.fetch(clients, id) |> normalize_lookup()
       end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn
         %{secret: secret}, given -> secret == given
         _unknown, _given -> false
@@ -266,6 +267,10 @@ defmodule AttestoPhoenix.ClientAuthenticationTest do
         | verify_client_secret: fn client, _secret ->
             send(test_process, {:secret_checked, client})
             false
+          end,
+          verify_dummy_client_secret: fn secret ->
+            send(test_process, {:dummy_secret_checked, secret})
+            false
           end
       }
 
@@ -276,7 +281,8 @@ defmodule AttestoPhoenix.ClientAuthenticationTest do
           ClientAuthentication.authenticate(basic(@confidential.id, @confidential.secret), %{}, config, policy)
         )
 
-        assert_receive {:secret_checked, :unknown_client}
+        assert_receive {:dummy_secret_checked, secret} when secret == @confidential.secret
+        refute_received {:secret_checked, _client}
 
         assert_generic_invalid_client(
           ClientAuthentication.authenticate(
@@ -291,7 +297,8 @@ defmodule AttestoPhoenix.ClientAuthenticationTest do
           )
         )
 
-        assert_receive {:secret_checked, :unknown_client}
+        assert_receive {:dummy_secret_checked, secret} when secret == @confidential.secret
+        refute_received {:secret_checked, _client}
       end
     end
 
@@ -311,19 +318,25 @@ defmodule AttestoPhoenix.ClientAuthenticationTest do
           verify_client_secret: fn client, _secret ->
             send(test_process, {:secret_checked, client})
             false
+          end,
+          verify_dummy_client_secret: fn secret ->
+            send(test_process, {:dummy_secret_checked, secret})
+            false
           end
       }
 
       client_id = "https://client.example/client.json"
 
       assert_generic_invalid_client(authenticate(basic(client_id, "secret"), %{}, config, allow_public: false))
-      assert_receive {:secret_checked, :unknown_client}
+      assert_receive {:dummy_secret_checked, _secret}
+      refute_received {:secret_checked, _client}
 
       assert_generic_invalid_client(
         authenticate([], %{"client_id" => client_id, "client_secret" => "secret"}, config, allow_public: false)
       )
 
-      assert_receive {:secret_checked, :unknown_client}
+      assert_receive {:dummy_secret_checked, _secret}
+      refute_received {:secret_checked, _client}
       refute_received {:cimd_preflight, _uri}
       refute_received {:cimd_fetch, _uri}
     end
@@ -347,16 +360,20 @@ defmodule AttestoPhoenix.ClientAuthenticationTest do
       assert_receive {:dummy_secret_checked, "presented-secret"}
     end
 
-    test "legacy typed secret callbacks cannot turn an unknown client into a 500", %{config: config} do
-      config = %{
-        config
-        | verify_client_secret: fn %{secret: expected}, supplied -> expected == supplied end,
-          verify_dummy_client_secret: nil
-      }
+    test "a failing dummy-work callback leaves the refusal unchanged and is logged", %{config: config} do
+      for failure <- [fn _secret -> raise "boom" end, fn _secret -> exit(:boom) end] do
+        config = %{config | verify_dummy_client_secret: failure}
 
-      assert_generic_invalid_client(
-        authenticate(basic("missing-client", "presented-secret"), %{}, config, allow_public: false)
-      )
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert_generic_invalid_client(
+              authenticate(basic("missing-client", "presented-secret"), %{}, config, allow_public: false)
+            )
+          end)
+
+        assert log =~ "verify_dummy_client_secret callback failed"
+        refute log =~ "presented-secret"
+      end
     end
 
     test "Basic and post registrations are distinct even when both methods are supported", %{config: config} do

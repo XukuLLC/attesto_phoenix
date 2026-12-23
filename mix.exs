@@ -22,7 +22,7 @@ defmodule AttestoPhoenix.MixProject do
   alias AttestoPhoenix.Store.PAR.ETS
   alias AttestoPhoenix.Store.Sweeper
 
-  @version "5.6.0"
+  @version "6.0.0"
   @url "https://github.com/XukuLLC/attesto_phoenix"
   @maintainers ["Neil Berkman"]
   @attesto_requirement ">= 2.41.0 and < 3.0.0"
@@ -213,6 +213,9 @@ defmodule AttestoPhoenix.MixProject do
       # Hidden functions that the changelog and one moduledoc name; render
       # them as code without links.
       skip_code_autolink_to: [
+        "AttestoPhoenix.Callback.to_fun1/1",
+        "AttestoPhoenix.Config.schema_prefix/0,1",
+        "AttestoPhoenix.Schema.DeviceCode.to_pending_view/1",
         "c:Attesto.CodeStore.get/1",
         "AttestoPhoenix.Store.EctoCodeStore.get/1",
         "AttestoPhoenix.Store.EctoCodeStore.take/1",
@@ -225,6 +228,7 @@ defmodule AttestoPhoenix.MixProject do
       extras: [
         "README.md",
         "guides/upgrade_5_0.md",
+        "guides/upgrade_6_0.md",
         "guides/upgrade_4_0.md",
         "guides/upgrade_3_0_schema_prefix.md",
         "guides/upgrade_3_4_1_security.md",

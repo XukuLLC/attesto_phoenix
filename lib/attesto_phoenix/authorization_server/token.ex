@@ -147,6 +147,12 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # (CIBA Core §§7.1 and 10.1 and FAPI-CIBA Draft 04 §4.1.1).
   @confidential_only_grants ["client_credentials", @grant_token_exchange, @grant_ciba]
 
+  # Grants that mint a token with no per-request approval by a resource owner
+  # and no other per-client registration. A client may use one only when its
+  # `:client_grant_types` list names it. CIBA is absent because the backchannel
+  # endpoint already refuses a client without a `:client_ciba_registration`.
+  @explicit_registration_grants ["client_credentials", @grant_token_exchange, @grant_jwt_bearer]
+
   # OIDC Core §3.1.2.1 / §11: the scope values that trigger ID-Token issuance
   # and initial refresh-token issuance respectively.
   @openid_scope "openid"
@@ -291,9 +297,9 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   # RFC 6749 §4: a client may be registered for only a subset of grant types.
   # When the host supplies `:client_grant_types`, a grant the client is not
-  # registered for is rejected (RFC 6749 §5.2 unsupported_grant_type); when the
-  # callback is unset every grant is allowed (the dispatch's own
-  # unsupported-grant clause remains the backstop).
+  # registered for is rejected (RFC 6749 §5.2 unsupported_grant_type). With no
+  # list (callback unset, or `nil` for this client) the grants in
+  # `@explicit_registration_grants` are refused and the others are allowed.
   defp require_registered_grant_type(%Request{} = request) do
     %{config: config, client: client, grant_type: grant_type} = request
 
@@ -309,6 +315,12 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
              reason: :client_grant_type_not_allowed
            )}
         end
+
+      nil when grant_type in @explicit_registration_grants ->
+        {:error,
+         error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}",
+           reason: :client_grant_types_not_configured
+         )}
 
       nil ->
         :ok

@@ -55,6 +55,7 @@ defmodule AttestoPhoenix.AuthorizationServer.IntrospectionTest do
       refresh_store: StubRefreshStore,
       principal_kinds: [PrincipalKind.new("user", "usr_")],
       load_client: fn _id -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       load_principal: fn sub -> {:ok, %{id: sub}} end
     ]

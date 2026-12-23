@@ -62,6 +62,7 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationControllerTest do
           keystore: StubKeystore,
           repo: __MODULE__.StubRepo,
           load_client: fn _ -> {:error, :not_found} end,
+          verify_dummy_client_secret: fn _secret -> false end,
           verify_client_secret: fn _, _ -> false end,
           load_principal: fn _ -> {:error, :not_found} end,
           replay_check: fn _key, _ttl -> :ok end,
@@ -131,6 +132,7 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationControllerTest do
         host_config(
           scopes_supported: ["profile", "email"],
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           registration_grant_types: ["client_credentials"],
           register_client: fn attrs -> {:ok, attrs} end
         )
@@ -152,6 +154,7 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationControllerTest do
           scopes_supported: ["openid", "profile"],
           registration_default_scope: :scopes_supported,
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           registration_grant_types: ["client_credentials"],
           register_client: fn attrs -> {:ok, attrs} end
         )
@@ -170,6 +173,7 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationControllerTest do
           openid_provider: false,
           scopes_supported: ["read"],
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           registration_grant_types: ["client_credentials"],
           register_client: fn attrs -> {:ok, attrs} end
         )
@@ -187,6 +191,7 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationControllerTest do
         host_config(
           scopes_supported: ["profile"],
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           registration_grant_types: ["client_credentials"],
           register_client: fn _attrs -> {:error, :client_restricted} end
         )
@@ -254,6 +259,7 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationControllerTest do
           logout_session_store: StubStore,
           session_management: [enabled: true, browser_state_secret: :crypto.strong_rand_bytes(32)],
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           client_id_metadata: [enabled: true],
           client_jwks: fn _client -> %{"keys" => []} end,
           request_object_policy: Policy.fapi_message_signing(),
@@ -922,6 +928,7 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationControllerTest do
       host =
         host_config(
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           register_client: fn _ -> {:error, :unsupported} end
         )
 
@@ -935,6 +942,7 @@ defmodule AttestoPhoenix.Controller.OpenIDConfigurationControllerTest do
         host_config(
           oauth_path_prefix: "/mcp/oauth",
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           register_client: fn _ -> {:error, :unsupported} end
         )
 

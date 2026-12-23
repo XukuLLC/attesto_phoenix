@@ -244,6 +244,18 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
   @public_client %{id: "public-1", public?: true}
   @confidential_client %{id: "confidential-1", secret: "s3cr3t"}
 
+  # The grants this host registers its clients for (`:client_grant_types`).
+  @registered_grants [
+    "authorization_code",
+    "refresh_token",
+    "client_credentials",
+    "urn:ietf:params:oauth:grant-type:token-exchange",
+    "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    "urn:ietf:params:oauth:grant-type:device_code",
+    "urn:ietf:params:oauth:grant-type:pre-authorized_code",
+    "urn:openid:params:grant-type:ciba"
+  ]
+
   setup context do
     Application.put_env(:attesto_phoenix, __MODULE__.Keystore, signing_pem: @signing_pem)
     on_exit(fn -> Application.delete_env(:attesto_phoenix, __MODULE__.Keystore) end)
@@ -282,6 +294,7 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
         id -> client_lookup(clients, id)
       end,
       # RFC 6749 §2.3.1: constant-time secret check.
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn
         %{secret: s}, given -> s == given
         _no_secret, _given -> false
@@ -295,6 +308,7 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
         %{public?: true} -> :none
         _client -> registered_auth_method
       end,
+      client_grant_types: fn _client -> @registered_grants end,
       # RFC 6749 §3.3: grant exactly what was requested (the tests don't
       # exercise scope policy, only that the granted scope round-trips).
       authorize_scope: fn _client, requested -> {:ok, requested} end,
@@ -457,6 +471,7 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
 
       put_config(
         load_client: fn id -> client_lookup(clients, id) end,
+        verify_dummy_client_secret: fn _secret -> false end,
         verify_client_secret: fn
           %{secret: s}, given -> s == given
           _no_secret, _given -> false
@@ -4068,6 +4083,7 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
               {:ok, legacy_client}
             end,
             client_auth_method: fn _client -> presented_method end,
+            verify_dummy_client_secret: fn _secret -> send(test_pid, :dummy_secret_checked) end,
             verify_client_secret: fn client, supplied ->
               send(test_pid, {:colliding_secret_verification, client})
               client == legacy_client and supplied == legacy_client.secret
@@ -4098,8 +4114,8 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
 
           assert body(conn)["error"] == "invalid_client"
           refute_receive :colliding_registry_lookup
-          assert_receive {:colliding_secret_verification, :unknown_client}
-          refute_receive {:colliding_secret_verification, ^legacy_client}
+          assert_receive :dummy_secret_checked
+          refute_receive {:colliding_secret_verification, _client}
         end
       end
     end
@@ -4114,6 +4130,7 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
           {:ok, %{id: unavailable_client_id, secret: "old-valid-secret"}}
         end,
         client_auth_method: fn _client -> :client_secret_post end,
+        verify_dummy_client_secret: fn _secret -> send(test_pid, :dummy_secret_checked) end,
         verify_client_secret: fn client, _secret ->
           send(test_pid, {:secret_verification_client, client})
           false
@@ -4129,7 +4146,8 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
 
       assert conn.status == 400
       assert body(conn)["error"] == "invalid_client"
-      assert_receive {:secret_verification_client, :unknown_client}
+      assert_receive :dummy_secret_checked
+      refute_receive {:secret_verification_client, _client}
       refute_receive :colliding_registry_lookup
     end
 

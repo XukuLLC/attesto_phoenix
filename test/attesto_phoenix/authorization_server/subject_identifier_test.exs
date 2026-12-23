@@ -35,6 +35,7 @@ defmodule AttestoPhoenix.AuthorizationServer.SubjectIdentifierTest do
           keystore: Keystore,
           repo: __MODULE__.Repo,
           load_client: fn id -> with :error <- Map.fetch(@clients, id), do: {:error, :not_found} end,
+          verify_dummy_client_secret: fn _secret -> false end,
           verify_client_secret: fn _client, _secret -> false end,
           load_principal: fn _sub -> {:error, :not_found} end,
           client_redirect_uris: fn client -> client.redirect_uris end,

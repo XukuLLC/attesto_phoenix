@@ -24,9 +24,11 @@ defmodule AttestoPhoenix.AuthorizationServer.RegistrationTest do
       keystore: StubKeystore,
       repo: StubRepo,
       load_client: fn _id -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       load_principal: fn _sub -> {:error, :not_found} end,
       registration_enabled: true,
+      consent: fn _conn, _request, subject -> {:consented, subject} end,
       register_client: fn attrs ->
         send(test_pid, {:registered_attrs, attrs})
         {:ok, attrs}

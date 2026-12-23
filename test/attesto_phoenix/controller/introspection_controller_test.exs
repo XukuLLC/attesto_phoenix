@@ -72,6 +72,7 @@ defmodule AttestoPhoenix.Controller.IntrospectionControllerTest do
         @token_client_id -> {:ok, %{id: @token_client_id}}
         _other -> {:error, :not_found}
       end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn
         %{id: @client_id}, presented -> presented == @client_secret
         _client, _presented -> false

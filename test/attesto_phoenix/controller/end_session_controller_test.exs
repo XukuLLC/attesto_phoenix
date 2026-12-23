@@ -188,6 +188,7 @@ defmodule AttestoPhoenix.Controller.EndSessionControllerTest do
         @client_id -> {:ok, %{id: @client_id, post_logout: ["https://rp.example/after"]}}
         _ -> {:error, :not_found}
       end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _c, _g -> false end,
       load_principal: fn _ -> {:error, :not_found} end,
       client_post_logout_redirect_uris: fn client -> client.post_logout end,

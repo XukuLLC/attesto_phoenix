@@ -134,6 +134,7 @@ defmodule AttestoPhoenix.AuthorizationServer.CIBADecisionTest do
       keystore: StubKeystore,
       repo: StubRepo,
       load_client: fn "cli-1" -> {:ok, %{id: "cli-1", ciba: %{client_notification_endpoint: @endpoint}}} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _c, _g -> false end,
       load_principal: fn _ -> {:error, :not_found} end,
       client_ciba_registration: fn c -> Map.get(c, :ciba, %{}) end,

@@ -98,6 +98,7 @@ defmodule AttestoPhoenix.RouterPairwiseHtuE2ETest do
       end,
       client_redirect_uris: fn client -> client.redirect_uris end,
       client_public?: fn _client -> true end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       client_id: fn client -> client.id end,
       build_principal: fn _client, subject, scope ->

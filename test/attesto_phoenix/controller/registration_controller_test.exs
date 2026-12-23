@@ -31,10 +31,12 @@ defmodule AttestoPhoenix.Controller.RegistrationControllerTest do
       keystore: :unused,
       repo: :unused,
       load_client: fn _id -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       load_principal: fn _subject -> {:error, :not_found} end,
       register_client: fn attrs -> {:ok, attrs} end,
       registration_enabled: true,
+      consent: fn _conn, _request, subject -> {:consented, subject} end,
       openid_provider: false,
       scopes_supported: ["read", "write"]
     }
@@ -1810,6 +1812,7 @@ defmodule AttestoPhoenix.Controller.RegistrationControllerTest do
         Keyword.merge(
           [
             load_client: fn "client-123" -> {:ok, stored} end,
+            verify_dummy_client_secret: fn _secret -> false end,
             verify_client_secret: fn _client, secret -> secret == "current-secret" end,
             client_registration_access_token_hash: fn client -> client["registration_access_token_hash"] end,
             client_registration_metadata: fn client -> client end,

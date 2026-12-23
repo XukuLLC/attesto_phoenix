@@ -16,7 +16,8 @@ defmodule AttestoPhoenix.ClientStore do
 
     * `load_client/1` (`:load_client`, required)
     * `verify_client_secret/2` (`:verify_client_secret`, required)
-    * `verify_dummy_client_secret/1` (`:verify_dummy_client_secret`, optional)
+    * `verify_dummy_client_secret/1` (`:verify_dummy_client_secret`, required
+      with client-secret methods)
     * `client_id/1` (`:client_id`)
     * `client_jwks/1` (`:client_jwks`)
     * `client_auth_method/1` (`:client_auth_method`)
@@ -60,12 +61,10 @@ defmodule AttestoPhoenix.ClientStore do
   another authentication method. The result is ignored; return `false` after
   completing the work.
 
-  This optional callback lets `verify_client_secret/2` accept only the host's
-  client type. When absent, AttestoPhoenix retains its legacy compatibility call
-  to `verify_client_secret(:unknown_client, presented_secret)`, catches callback
-  failures, and returns the same generic `invalid_client` response. That
-  sentinel fallback is deprecated, remains through 5.x, and will be removed in
-  AttestoPhoenix 6.0.
+  `verify_client_secret/2` receives only the host's client type. This callback is
+  required when the server supports `client_secret_basic` or
+  `client_secret_post`; it is optional in the behaviour only for hosts that
+  support neither.
   """
   @callback verify_dummy_client_secret(presented_secret :: String.t()) :: boolean()
 
@@ -212,8 +211,10 @@ defmodule AttestoPhoenix.ClientStore do
 
   When the host exposes this callback, the token endpoint rejects a requested
   `grant_type` not in the returned list before dispatching to the grant
-  implementation. Return `nil` only when the host has no per-client grant
-  registry and wants the package's legacy configured-supported-grants behavior.
+  implementation. When this returns `nil`, or the host does not expose it, the
+  client may not use `client_credentials`, token exchange or JWT bearer; every
+  other supported grant is allowed. Persist the `grant_types` handed to
+  `:register_client` and return them here.
   """
   @callback client_grant_types(client()) :: [String.t()] | nil
 

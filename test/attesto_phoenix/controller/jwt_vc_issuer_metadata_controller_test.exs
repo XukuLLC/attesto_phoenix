@@ -62,6 +62,7 @@ defmodule AttestoPhoenix.Controller.JwtVcIssuerMetadataControllerTest do
       vc_keystore: VcKeystore,
       repo: __MODULE__.Repo,
       load_client: fn _ -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _, _ -> false end,
       load_principal: fn _ -> {:error, :not_found} end,
       principal_kinds: [Attesto.PrincipalKind.new("user", "usr_")]

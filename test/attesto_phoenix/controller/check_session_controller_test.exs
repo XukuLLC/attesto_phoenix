@@ -31,6 +31,7 @@ defmodule AttestoPhoenix.Controller.CheckSessionControllerTest do
       keystore: StubKeystore,
       repo: __MODULE__.StubRepo,
       load_client: fn _ -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _c, _s -> false end,
       load_principal: fn _ -> {:error, :not_found} end,
       session_management: [enabled: true, browser_state_secret: :crypto.strong_rand_bytes(32)]

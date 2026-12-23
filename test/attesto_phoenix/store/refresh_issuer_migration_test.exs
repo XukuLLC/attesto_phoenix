@@ -94,6 +94,7 @@ defmodule AttestoPhoenix.Store.RefreshIssuerMigrationTest do
         refresh_store: EctoRefreshStore,
         sweep_interval_ms: 1_000,
         load_client: fn _ -> {:error, :not_found} end,
+        verify_dummy_client_secret: fn _secret -> false end,
         verify_client_secret: fn _, _ -> false end,
         client_auth_method: fn _ -> :client_secret_post end,
         load_principal: fn _ -> {:error, :not_found} end

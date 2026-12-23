@@ -65,6 +65,7 @@ defmodule AttestoPhoenix.Controller.DiscoveryControllerTest do
           keystore: StubKeystore,
           repo: __MODULE__.StubRepo,
           load_client: fn _ -> {:error, :not_found} end,
+          verify_dummy_client_secret: fn _secret -> false end,
           verify_client_secret: fn _, _ -> false end,
           load_principal: fn _ -> {:error, :not_found} end,
           replay_check: fn _key, _ttl -> :ok end
@@ -168,6 +169,7 @@ defmodule AttestoPhoenix.Controller.DiscoveryControllerTest do
           terminate_session: fn conn, _ctx -> {:ok, conn} end,
           logout_session_store: StubLogoutStore,
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           client_id_metadata: [enabled: true],
           client_jwks: fn _client -> %{"keys" => []} end,
           request_object_policy: Policy.fapi_message_signing(),
@@ -588,6 +590,7 @@ defmodule AttestoPhoenix.Controller.DiscoveryControllerTest do
       host =
         host_config(
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           register_client: fn _ -> {:error, :unsupported} end
         )
 
@@ -601,6 +604,7 @@ defmodule AttestoPhoenix.Controller.DiscoveryControllerTest do
         host_config(
           oauth_path_prefix: "/mcp/oauth",
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           register_client: fn _ -> {:error, :unsupported} end
         )
 
@@ -623,6 +627,7 @@ defmodule AttestoPhoenix.Controller.DiscoveryControllerTest do
           oauth_path_prefix: "/mcp/oauth",
           par_path: "/mcp/oauth/custom-par",
           registration_enabled: true,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           register_client: fn _ -> {:error, :unsupported} end
         )
 

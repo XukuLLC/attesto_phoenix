@@ -11,6 +11,8 @@ defmodule AttestoPhoenix.ConfigSecurityTest do
 
     @impl true
     def verify_client_secret(_client, _secret), do: false
+    @impl true
+    def verify_dummy_client_secret(_secret), do: false
 
     @impl true
     def client_auth_method(:trusted_client), do: "private_key_jwt"
