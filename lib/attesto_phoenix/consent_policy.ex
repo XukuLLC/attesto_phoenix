@@ -50,7 +50,9 @@ defmodule AttestoPhoenix.ConsentPolicy do
   render a consent screen that re-enters the authorization endpoint), or
   `{:denied, reason}` to refuse (reported to the client as `access_denied`,
   RFC 6749 §4.1.2.1). When the Config key is unset, consent is implicitly
-  granted for the authenticated subject.
+  granted for a confidential client and refused for a public one. The key is
+  required when `:registration_enabled` is true and `authorization_code` is
+  supported.
   """
   @callback consent(conn :: Plug.Conn.t(), request :: term(), subject :: map()) ::
               {:consented, map()} | {:halt, Plug.Conn.t()} | {:denied, term()}

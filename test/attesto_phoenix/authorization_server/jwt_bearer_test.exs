@@ -80,6 +80,7 @@ defmodule AttestoPhoenix.AuthorizationServer.JwtBearerTest do
       load_principal: fn _ -> {:error, :not_found} end,
       client_public?: fn client -> Map.get(client, :public?, false) end,
       client_id: fn client -> Map.get(client, :id) end,
+      client_grant_types: fn _client -> ["urn:ietf:params:oauth:grant-type:jwt-bearer"] end,
       authorize_scope: fn _client, requested -> {:ok, requested} end,
       principal_kinds: [@client_kind],
       resolve_jwt_bearer_subject: fn claims -> {:ok, claims["sub"]} end,

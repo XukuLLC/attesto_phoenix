@@ -6,6 +6,38 @@ functions and behaviour contracts remain compatible within 5.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [Unreleased]
+
+See the [6.0 upgrade guide](guides/upgrade_6_0.md).
+
+### Security
+
+- Refuse to boot when dynamic registration is enabled, `authorization_code` is
+  supported and no `:consent` callback is configured. A client that registered
+  itself with a secret was treated as provisioned by the operator, so it
+  received an authorization code for a signed-in user with no approval.
+- Refuse `client_credentials`, token exchange and JWT bearer to a client with no
+  registered grant list. Registration already limited which grants a client
+  could ask for, but the token endpoint enforced that only when the host had
+  configured the optional `:client_grant_types` callback, so a self-registered
+  client could obtain access tokens through `client_credentials`.
+
+### Behavior change
+
+- Previously, `registration_enabled: true` without `:consent` booted and granted
+  consent implicitly to confidential clients. Now `AttestoPhoenix.Config` raises
+  unless `authorization_code` is excluded from `:grant_types_supported`.
+- Previously, a client could use every supported grant when `:client_grant_types`
+  was unset or returned `nil`. Now `client_credentials`,
+  `urn:ietf:params:oauth:grant-type:token-exchange` and
+  `urn:ietf:params:oauth:grant-type:jwt-bearer` are answered with
+  `unsupported_grant_type` in that case. Every other grant is unchanged.
+
+### Added
+
+- `mix attesto_phoenix.install` scaffolds and wires `client_grant_types/1`.
+- Telemetry reason `:client_grant_types_not_configured`.
+
 ## [5.6.0] - 2026-12-23
 
 ### Security

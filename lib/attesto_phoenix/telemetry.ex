@@ -214,6 +214,7 @@ defmodule AttestoPhoenix.Telemetry do
                        :client_mtls_invalid,
                        :client_metadata_unavailable,
                        :client_grant_type_not_allowed,
+                       :client_grant_types_not_configured,
                        :confidential_client_required,
                        :pairwise_grant_not_allowed,
                        :missing_parameter,

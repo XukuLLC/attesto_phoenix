@@ -150,6 +150,7 @@ authorization server, use `attesto_phoenix`.
 ## Contents
 
 - [Installation](#installation)
+- [AttestoPhoenix 6.0 upgrade guide](guides/upgrade_6_0.md)
 - [AttestoPhoenix 5.0 upgrade guide](guides/upgrade_5_0.md)
 - [Upgrading to 4.22](#upgrading-to-422)
 - [Upgrading to 4.5](#upgrading-to-45)
@@ -655,7 +656,7 @@ config :my_app, AttestoPhoenix.Config,
   mtls_endpoint_aliases: %{
     "token_endpoint" => "https://mtls.auth.example.com/oauth/token"
   },
-  registration_enabled: false,         # if true, also set registration callbacks
+  registration_enabled: false,         # if true, also set registration callbacks and :consent
 
   # RFC 8707 resource indicators (optional; see below)
   resource_indicators: [
@@ -1294,7 +1295,8 @@ The token endpoint also enforces the document's `grant_types` declaration.
 The preferred install surface groups host-owned callbacks by concern:
 
 - **client registry** -> `:client_store`
-  (`load_client`, `verify_client_secret`, `client_auth_method`, `client_jwks`, client metadata)
+  (`load_client`, `verify_client_secret`, `client_auth_method`, `client_grant_types`,
+  `client_jwks`, client metadata)
 - **principals** -> `:principal_store`
   (`load_principal`, `build_principal`, `build_refresh_principal`, principal kinds)
 - **scope policy** -> `:scope_policy`
@@ -1344,6 +1346,13 @@ does so only behind an admission control:
 ```elixir
 registration_grant_types: ["authorization_code", "refresh_token", "client_credentials"]
 ```
+
+From 6.0, enabling registration with the `authorization_code` grant requires a
+`:consent` callback, and the token endpoint refuses `client_credentials`, token
+exchange and JWT bearer to a client whose `:client_grant_types` list does not
+name them. Persist the `grant_types` handed to `:register_client` and return
+them from `ClientStore.client_grant_types/1`. See the
+[6.0 upgrade guide](guides/upgrade_6_0.md).
 
 Registration validation does not make client metadata trusted. Display values
 such as `client_name`, `software_id`, `software_version`, and `contacts` are
@@ -2562,6 +2571,8 @@ full walkthrough and the tunnel-vs-mkcert tradeoff.
 
 ## Guides and examples
 
+- [Upgrading to 6.0](guides/upgrade_6_0.md) - declare per-client grant types and
+  a consent callback before upgrading.
 - [Upgrading to 5.0](guides/upgrade_5_0.md) - adopt the FAPI-CIBA Draft 04
   unsigned-request default and coordinate Attesto 2.33.0.
 - [Upgrading to 4.0](guides/upgrade_4_0.md) - update the deferred-credential

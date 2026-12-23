@@ -225,6 +225,7 @@ defmodule AttestoPhoenix.MixProject do
       extras: [
         "README.md",
         "guides/upgrade_5_0.md",
+        "guides/upgrade_6_0.md",
         "guides/upgrade_4_0.md",
         "guides/upgrade_3_0_schema_prefix.md",
         "guides/upgrade_3_4_1_security.md",

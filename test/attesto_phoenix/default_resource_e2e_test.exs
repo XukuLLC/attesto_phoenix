@@ -153,6 +153,7 @@ defmodule AttestoPhoenix.DefaultResourceE2ETest do
       require_https: false,
       openid_provider: false,
       registration_enabled: true,
+      consent: fn _conn, _request, subject -> {:consented, subject} end,
       register_client: &__MODULE__.register_client/1,
       load_client: &__MODULE__.load_client/1,
       verify_client_secret: &__MODULE__.verify_client_secret/2,

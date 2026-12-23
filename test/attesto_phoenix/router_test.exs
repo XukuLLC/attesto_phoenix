@@ -907,6 +907,7 @@ defmodule AttestoPhoenix.RouterTest do
         metadata_config(
           registration_enabled: true,
           register_client: fn attrs -> {:ok, attrs} end,
+          consent: fn _conn, _request, subject -> {:consented, subject} end,
           load_client: fn "client-123" -> {:ok, %{}} end,
           client_registration_access_token_hash: fn _client -> Attesto.Secret.hash("registration-token") end,
           client_registration_metadata: fn _client -> %{} end,

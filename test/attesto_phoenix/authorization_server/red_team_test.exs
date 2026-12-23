@@ -60,6 +60,9 @@ defmodule AttestoPhoenix.AuthorizationServer.RedTeamTest do
       load_principal: fn _ -> {:error, :not_found} end,
       client_public?: fn client -> Map.get(client, :public?, false) end,
       client_id: fn client -> Map.get(client, :id) end,
+      client_grant_types: fn _client ->
+        ["authorization_code", "refresh_token", "client_credentials", "urn:openid:params:grant-type:ciba"]
+      end,
       authorize_scope: fn _client, requested -> {:ok, requested} end,
       principal_kinds: [@client_kind],
       build_principal: fn client, subject, scope ->
@@ -422,6 +425,7 @@ defmodule AttestoPhoenix.AuthorizationServer.RedTeamTest do
     defp reg_config do
       config(
         registration_enabled: true,
+        consent: fn _conn, _request, subject -> {:consented, subject} end,
         register_client: fn attrs -> {:ok, attrs} end
       )
     end

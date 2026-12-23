@@ -449,6 +449,7 @@ defmodule AttestoPhoenix.PostQuantumE2ETest do
           end,
           verify_client_secret: fn %{secret: expected}, given -> expected == given end,
           client_auth_method: fn _client -> :client_secret_post end,
+          client_grant_types: fn _client -> ["authorization_code", "refresh_token", "client_credentials"] end,
           authorize_scope: fn _client, scopes -> {:ok, scopes} end,
           build_principal: fn
             _client, "usr_" <> _ = subject, scopes ->

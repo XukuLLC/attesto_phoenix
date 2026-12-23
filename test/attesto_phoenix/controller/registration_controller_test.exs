@@ -35,6 +35,7 @@ defmodule AttestoPhoenix.Controller.RegistrationControllerTest do
       load_principal: fn _subject -> {:error, :not_found} end,
       register_client: fn attrs -> {:ok, attrs} end,
       registration_enabled: true,
+      consent: fn _conn, _request, subject -> {:consented, subject} end,
       openid_provider: false,
       scopes_supported: ["read", "write"]
     }

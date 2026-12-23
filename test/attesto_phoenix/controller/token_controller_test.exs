@@ -244,6 +244,18 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
   @public_client %{id: "public-1", public?: true}
   @confidential_client %{id: "confidential-1", secret: "s3cr3t"}
 
+  # The grants this host registers its clients for (`:client_grant_types`).
+  @registered_grants [
+    "authorization_code",
+    "refresh_token",
+    "client_credentials",
+    "urn:ietf:params:oauth:grant-type:token-exchange",
+    "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    "urn:ietf:params:oauth:grant-type:device_code",
+    "urn:ietf:params:oauth:grant-type:pre-authorized_code",
+    "urn:openid:params:grant-type:ciba"
+  ]
+
   setup context do
     Application.put_env(:attesto_phoenix, __MODULE__.Keystore, signing_pem: @signing_pem)
     on_exit(fn -> Application.delete_env(:attesto_phoenix, __MODULE__.Keystore) end)
@@ -295,6 +307,7 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
         %{public?: true} -> :none
         _client -> registered_auth_method
       end,
+      client_grant_types: fn _client -> @registered_grants end,
       # RFC 6749 §3.3: grant exactly what was requested (the tests don't
       # exercise scope policy, only that the granted scope round-trips).
       authorize_scope: fn _client, requested -> {:ok, requested} end,

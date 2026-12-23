@@ -569,6 +569,8 @@ defmodule AttestoPhoenix.Config do
       that code). When unset, consent is implicitly granted only for a
       client the host explicitly classifies as confidential. Public clients
       require an explicit consent callback before a code can be issued.
+      Required when `:registration_enabled` is true and `authorization_code`
+      is supported: a self-registered client can choose to be confidential.
     * `:notify_ciba_user` - `(auth_req_id, request, subject -> :ok | {:error,
       reason})`. Starts the out-of-band user-authentication step for a CIBA
       request. It runs asynchronously after the request is persisted, so the
@@ -589,8 +591,12 @@ defmodule AttestoPhoenix.Config do
     * `:client_requires_dpop?` - `(client -> boolean())`. Returns whether a
       client requires DPoP-bound token issuance.
     * `:client_grant_types` - `(client -> [String.t()] | nil)`. Returns the
-      grant types registered for this client (RFC 7591 §2). When set, the
-      token endpoint rejects a requested grant type not in the returned list.
+      grant types registered for this client (RFC 7591 §2). The token endpoint
+      rejects a requested grant type not in the returned list. When the
+      callback is unset or returns `nil`, `client_credentials`, token exchange
+      (RFC 8693) and JWT bearer (RFC 7523) are refused for the client, because
+      no resource owner approves those requests; every other supported grant is
+      allowed.
     * `:issue_refresh_token?` - `(client, granted_scope -> boolean())`.
       Returns whether the authorization-code grant should issue an initial
       refresh token (RFC 6749 §6). When unset, the token controller issues one
@@ -1196,6 +1202,8 @@ defmodule AttestoPhoenix.Config do
       a listener that requests client certificates separately from conventional
       endpoints. Omitted by default.
     * `:registration_enabled` - enable `/oauth/register`. Default `false`.
+      Requires `:register_client` and, when `authorization_code` is in
+      `:grant_types_supported`, `:consent`.
     * `:registration_default_application_type` - `"web"` (default) or
       `"native"`, used only when registration omits `application_type`.
       An explicit client value is never overridden. The native host profile
@@ -4794,6 +4802,23 @@ defmodule AttestoPhoenix.Config do
     end
   end
 
+  # Without a consent callback the authorization endpoint treats a confidential
+  # client as trusted by the operator. A dynamic registrant chooses its own
+  # authentication method, so that inference does not hold once registration is
+  # open (RFC 6749 §10.2).
+  defp validate_registration_consent!(%__MODULE__{registration_enabled: true} = config) do
+    if "authorization_code" in grant_types_supported(config) and is_nil(consent_fun(config)) do
+      raise ArgumentError,
+            "AttestoPhoenix.Config: :consent is required when :registration_enabled is true and " <>
+              "authorization_code is supported. Without it, a client that registered itself with a " <>
+              "secret would receive an authorization code with no approval from the user. Add a " <>
+              "`consent: &MyApp.AuthZ.consent/3` callback (or install a `:consent_policy` module " <>
+              "implementing AttestoPhoenix.ConsentPolicy) or set `registration_enabled: false`."
+    end
+  end
+
+  defp validate_registration_consent!(%__MODULE__{}), do: :ok
+
   # A configured explicit default registration scope must be within the catalog
   # the server advertises — otherwise a scopeless DCR client would be assigned a
   # scope the server does not support. (`:scopes_supported` is a subset of itself
@@ -5208,6 +5233,7 @@ defmodule AttestoPhoenix.Config do
               "`registration_enabled: false` so no registration endpoint is mounted."
     end
 
+    validate_registration_consent!(config)
     validate_logout!(config)
     validate_ciba!(config)
     validate_session_management!(config)

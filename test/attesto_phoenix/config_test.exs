@@ -1533,12 +1533,36 @@ defmodule AttestoPhoenix.ConfigTest do
 
   describe "registration_enabled boot gate" do
     test "accepts an installed :registration module in place of the flat key" do
-      assert %Config{} = config(registration_enabled: true, registration: FullStore)
+      assert %Config{} =
+               config(registration_enabled: true, registration: FullStore, consent: &consent/3)
     end
 
     test "still accepts the flat :register_client key" do
       assert %Config{} =
-               config(registration_enabled: true, register_client: fn _ -> {:ok, :c} end)
+               config(
+                 registration_enabled: true,
+                 register_client: fn _ -> {:ok, :c} end,
+                 consent: &consent/3
+               )
+    end
+
+    test "rejects authorization_code registration without a consent callback" do
+      assert_raise ArgumentError, ~r/:consent is required when :registration_enabled/, fn ->
+        config(registration_enabled: true, register_client: fn _ -> {:ok, :c} end)
+      end
+    end
+
+    test "needs no consent callback when authorization_code is not supported" do
+      assert %Config{} =
+               config(
+                 registration_enabled: true,
+                 register_client: fn _ -> {:ok, :c} end,
+                 grant_types_supported: ["client_credentials"]
+               )
+    end
+
+    test "needs no consent callback while registration is off" do
+      assert %Config{consent: nil} = config(registration_enabled: false)
     end
 
     test "rejects when neither the flat key nor a module is wired" do
@@ -1546,6 +1570,8 @@ defmodule AttestoPhoenix.ConfigTest do
         config(registration_enabled: true)
       end
     end
+
+    defp consent(_conn, _request, subject), do: {:consented, subject}
   end
 
   describe ":registration_grant_types (RFC 7591 §2)" do

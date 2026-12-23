@@ -229,6 +229,7 @@ defmodule AttestoPhoenix.DuplicateParameterGuardTest do
     config =
       controller_config(
         registration_enabled: true,
+        consent: fn _conn, _request, subject -> {:consented, subject} end,
         register_client: fn attrs ->
           send(owner, {:unexpected_registration, attrs})
           {:ok, attrs}

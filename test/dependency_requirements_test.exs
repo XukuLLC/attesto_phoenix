@@ -209,6 +209,7 @@ defmodule AttestoPhoenix.DependencyRequirementsTest do
     assert metadata =~ ~s(<<"version">>,<<"#{Mix.Project.config()[:version]}">>)
     assert metadata =~ ~s(<<"name">>,<<"attesto">>)
     assert metadata =~ ~s(<<"requirement">>,<<">= 2.41.0 and < 3.0.0">>)
+    assert File.regular?(Path.join(output_path, "guides/upgrade_6_0.md"))
     assert File.regular?(Path.join(output_path, "guides/upgrade_5_0.md"))
     assert File.regular?(Path.join(output_path, "guides/upgrade_4_0.md"))
   end

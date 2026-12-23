@@ -212,8 +212,10 @@ defmodule AttestoPhoenix.ClientStore do
 
   When the host exposes this callback, the token endpoint rejects a requested
   `grant_type` not in the returned list before dispatching to the grant
-  implementation. Return `nil` only when the host has no per-client grant
-  registry and wants the package's legacy configured-supported-grants behavior.
+  implementation. When this returns `nil`, or the host does not expose it, the
+  client may not use `client_credentials`, token exchange or JWT bearer; every
+  other supported grant is allowed. Persist the `grant_types` handed to
+  `:register_client` and return them here.
   """
   @callback client_grant_types(client()) :: [String.t()] | nil
 

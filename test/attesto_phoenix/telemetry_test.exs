@@ -1455,6 +1455,7 @@ defmodule AttestoPhoenix.TelemetryTest do
           end,
           verify_client_secret: fn %{secret: expected}, given -> expected == given end,
           client_auth_method: fn _client -> :client_secret_post end,
+          client_grant_types: fn _client -> ["authorization_code", "refresh_token", "client_credentials"] end,
           authorize_scope: fn _client, scopes -> {:ok, scopes} end,
           build_principal: fn
             _client, "usr_" <> _ = subject, scopes ->
@@ -1481,6 +1482,7 @@ defmodule AttestoPhoenix.TelemetryTest do
       load_principal: fn _subject -> {:error, :not_found} end,
       register_client: fn attrs -> {:ok, attrs} end,
       registration_enabled: true,
+      consent: fn _conn, _request, subject -> {:consented, subject} end,
       openid_provider: false,
       scopes_supported: ["read", "write"]
     }

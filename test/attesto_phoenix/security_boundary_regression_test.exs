@@ -262,6 +262,7 @@ defmodule AttestoPhoenix.SecurityBoundaryRegressionTest do
       resolve_jwt_bearer_subject: fn claims -> {:ok, claims["sub"]} end,
       register_client: fn attrs -> {:ok, attrs} end,
       registration_enabled: true,
+      consent: fn _conn, _request, subject -> {:consented, subject} end,
       # A host that admits client_credentials registrations behind its own
       # admission control; the default refuses them.
       registration_grant_types: ["authorization_code", "refresh_token", "client_credentials"],
@@ -288,6 +289,7 @@ defmodule AttestoPhoenix.SecurityBoundaryRegressionTest do
       load_principal: fn _subject -> {:error, :not_found} end,
       register_client: fn attrs -> {:ok, attrs} end,
       registration_enabled: true,
+      consent: fn _conn, _request, subject -> {:consented, subject} end,
       token_endpoint_auth_methods_supported: ["client_secret_basic"],
       openid_provider: false,
       scopes_supported: [],

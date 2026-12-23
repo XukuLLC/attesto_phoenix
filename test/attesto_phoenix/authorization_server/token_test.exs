@@ -198,6 +198,18 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
     :ok
   end
 
+  # The grants this host registers its clients for (`:client_grant_types`).
+  @registered_grants [
+    "authorization_code",
+    "refresh_token",
+    "client_credentials",
+    "urn:ietf:params:oauth:grant-type:token-exchange",
+    "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    "urn:ietf:params:oauth:grant-type:device_code",
+    "urn:ietf:params:oauth:grant-type:pre-authorized_code",
+    "urn:openid:params:grant-type:ciba"
+  ]
+
   defp config(overrides \\ []) do
     [
       issuer: @issuer,
@@ -209,6 +221,7 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
       load_principal: fn _ -> {:error, :not_found} end,
       client_public?: fn client -> Map.get(client, :public?, false) end,
       client_id: fn client -> Map.get(client, :id) end,
+      client_grant_types: fn _client -> @registered_grants end,
       authorize_scope: fn _client, requested -> {:ok, requested} end,
       principal_kinds: [@client_kind],
       build_principal: fn client, subject, scope ->
@@ -853,6 +866,7 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
           code_store: code_store,
           client_id: nil,
           client_redirect_uris: fn _client -> [@redirect_uri] end,
+          client_grant_types: fn _client -> ["authorization_code"] end,
           client_subject_type: fn _client -> "pairwise" end,
           pairwise_subject_salt: salt
         )
@@ -2383,7 +2397,7 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
       assert claim!(response.access_token, "credential_configuration_ids") == ["UniversityDegreeCredential"]
     end
 
-    test "refuses minting for a pairwise client even when client_grant_types is unset" do
+    test "refuses minting for a pairwise client even when client_grant_types lists the grant" do
       config =
         pre_authorized_config(
           client_redirect_uris: fn _client -> ["https://rp.example/cb"] end,
@@ -2877,7 +2891,7 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
       assert claim!(response.access_token, "scope") in [nil, ""]
     end
 
-    test "refuses minting for a pairwise client even when client_grant_types is unset" do
+    test "refuses minting for a pairwise client even when client_grant_types lists the grant" do
       subject_config = config()
       subject_request = request(subject_config, params: %{"scope" => "read"})
       assert {:ok, subject_response, _events} = Token.issue(subject_config, subject_request)
@@ -3655,14 +3669,34 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
       assert is_binary(token)
     end
 
-    test "nil is the only callback result that leaves the per-client catalog unrestricted" do
-      config = config(client_grant_types: fn _client -> nil end)
-      request = request(config, params: %{"scope" => "read"})
+    test "without a per-client list, grants with no resource owner approval are refused" do
+      for callback <- [nil, fn _client -> nil end],
+          grant_type <- [
+            "client_credentials",
+            @grant_token_exchange,
+            "urn:ietf:params:oauth:grant-type:jwt-bearer"
+          ] do
+        config =
+          config(
+            client_grant_types: callback,
+            grant_types_supported: @registered_grants,
+            jwt_bearer: [enabled: true, issuers: %{"https://idp.example" => [jwks: %{"keys" => []}]}],
+            resolve_jwt_bearer_subject: fn _claims -> {:error, :unused} end
+          )
 
-      assert {:ok, %{access_token: token}, [%Event{name: :token_issued}]} =
-               Token.issue(config, request)
+        assert {:error, %OAuthError{error: :unsupported_grant_type, reason: :client_grant_types_not_configured},
+                [%Event{name: :token_denied}]} =
+                 Token.issue(config, request(config, grant_type: grant_type))
+      end
+    end
 
-      assert is_binary(token)
+    test "without a per-client list, the other supported grants still reach dispatch" do
+      for callback <- [nil, fn _client -> nil end], grant_type <- ["authorization_code", "refresh_token"] do
+        config = config(client_grant_types: callback)
+
+        assert {:error, %OAuthError{error: :invalid_request}, _events} =
+                 Token.issue(config, request(config, grant_type: grant_type, params: %{}))
+      end
     end
 
     test "an explicit empty per-client catalog denies every grant" do

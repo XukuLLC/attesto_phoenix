@@ -138,7 +138,7 @@ if Code.ensure_loaded?(Igniter) do
     # `AttestoPhoenix.Config` keys the config skeleton wires.
     @scaffolds [
       {ClientStore, AttestoPhoenix.ClientStore,
-       [{:load_client, 1}, {:verify_client_secret, 2}, {:client_auth_method, 1}]},
+       [{:load_client, 1}, {:verify_client_secret, 2}, {:client_auth_method, 1}, {:client_grant_types, 1}]},
       {PrincipalStore, AttestoPhoenix.PrincipalStore,
        [{:load_principal, 1}, {:principal_kinds, 0}, {:build_principal, 3}]},
       {ScopePolicy, AttestoPhoenix.ScopePolicy, [{:authorize_scope, 2}]},
@@ -697,6 +697,10 @@ if Code.ensure_loaded?(Igniter) do
           # Read the client's trusted registration, never request credentials.
           # Hosts must implement this callback before authenticating confidential clients.
           client_auth_method: {unquote(client_store), :client_auth_method},
+          # Return the grant types this client is registered for (RFC 7591 §2).
+          # Until a client's list names them, client_credentials, token exchange
+          # and JWT bearer are refused.
+          client_grant_types: {unquote(client_store), :client_grant_types},
           load_principal: {unquote(principal_store), :load_principal},
           principal_kinds: {unquote(principal_store), :principal_kinds},
           # Recommended host callbacks (RFC 6749 §3.3/§4.1.1, OIDC Core §3.1.2).
@@ -1970,18 +1974,19 @@ if Code.ensure_loaded?(Igniter) do
 
       igniter
       |> ensure_principal_kinds_callback(callbacks_module)
-      |> ensure_client_auth_method_callback(callbacks_module)
+      |> ensure_client_store_callback(callbacks_module, {:client_auth_method, 1})
+      |> ensure_client_store_callback(callbacks_module, {:client_grant_types, 1})
     end
 
     # Older generated registries may already be host-edited. Add only a missing
-    # fail-closed method lookup, preserving all existing implementations.
-    defp ensure_client_auth_method_callback(igniter, callbacks_module) do
+    # fail-closed callback, preserving all existing implementations.
+    defp ensure_client_store_callback(igniter, callbacks_module, {function, arity} = callback) do
       client_store = Module.concat(callbacks_module, ClientStore)
 
       ProjectModule.find_and_update_module!(igniter, client_store, fn zipper ->
-        case Function.move_to_def(zipper, :client_auth_method, 1, target: :at) do
+        case Function.move_to_def(zipper, function, arity, target: :at) do
           {:ok, _definition} -> {:ok, zipper}
-          :error -> {:ok, Common.add_code(zipper, stub_callback({:client_auth_method, 1}))}
+          :error -> {:ok, Common.add_code(zipper, stub_callback(callback))}
         end
       end)
     end
@@ -2026,6 +2031,19 @@ if Code.ensure_loaded?(Igniter) do
       @behaviour #{inspect(behaviour)}
 
       #{stubs}
+      """
+    end
+
+    # `nil` refuses client_credentials, token exchange and JWT bearer and leaves
+    # the other grants working, so rerunning the installer on a configured host
+    # does not make its token endpoint raise.
+    defp stub_callback({:client_grant_types, 1}) do
+      """
+      # Return the client's registered grant types, for example
+      # `client.grant_types`. While this returns nil, client_credentials, token
+      # exchange and JWT bearer are refused.
+      @impl true
+      def client_grant_types(_client), do: nil\
       """
     end
 
