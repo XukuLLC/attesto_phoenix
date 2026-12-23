@@ -2,11 +2,11 @@
 
 All notable changes to this project are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Public
-functions and behaviour contracts remain compatible within 5.x where security
+functions and behaviour contracts remain compatible within 6.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
-## [Unreleased]
+## [6.0.0] - 2026-12-23
 
 See the [6.0 upgrade guide](guides/upgrade_6_0.md).
 
@@ -37,6 +37,13 @@ See the [6.0 upgrade guide](guides/upgrade_6_0.md).
 
 - `mix attesto_phoenix.install` scaffolds and wires `client_grant_types/1`.
 - Telemetry reason `:client_grant_types_not_configured`.
+
+### Deprecated
+
+- The features announced for removal in 6.0 are kept, and their notices now name
+  7.0: the `:unknown_client` argument to `verify_client_secret/2`, endpoint URLs
+  in `:client_assertion_audiences`, `Config.schema_prefix/0,1`,
+  `Callback.to_fun1/1` and `Schema.DeviceCode.to_pending_view/1`.
 
 ## [5.6.0] - 2026-12-23
 

@@ -123,8 +123,8 @@ defmodule AttestoPhoenix.ClientAuthentication do
       `verify_dummy_client_secret/1` callback runs so the lookup-failure path
       matches the wrong-secret path in observable timing (RFC 6749 §2.3 /
       OWASP). The legacy fallback invokes `verify_client_secret/2` with
-      `:unknown_client` and contains callback failures; it remains through 5.x
-      and is removed in 6.0.
+      `:unknown_client` and contains callback failures; it remains through 6.x
+      and is removed in 7.0.
     * Every client-authentication failure returns the single generic
       `invalid_client` "client authentication failed" message, so an attacker
       cannot tell an unknown client from a wrong secret.
@@ -919,7 +919,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
   # RFC 6749 §2.3 / OWASP: do not leak whether the client exists, is revoked,
   # uses another registered method, or is a CIMD URL. Prefer the explicit
   # one-argument dummy-work callback. Retain the `:unknown_client` call only as
-  # a contained compatibility fallback through 5.x; it is removed in 6.0.
+  # a contained compatibility fallback through 6.x; it is removed in 7.0.
   defp reject_confidential_client(config, verify_client_secret, secret, reason) do
     _ = safely_run_dummy_secret_work(config, verify_client_secret, secret)
     {:error, error(@error_invalid_client, @client_auth_failed, reason)}

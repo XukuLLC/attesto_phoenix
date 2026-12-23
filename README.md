@@ -179,7 +179,7 @@ Add `attesto_phoenix` to your dependencies:
 ```elixir
 def deps do
   [
-    {:attesto_phoenix, "~> 5.6"}
+    {:attesto_phoenix, "~> 6.0"}
   ]
 end
 ```
@@ -243,7 +243,7 @@ not a runtime dependency of this package:
 ```elixir
 def deps do
   [
-    {:attesto_phoenix, "~> 5.6"},
+    {:attesto_phoenix, "~> 6.0"},
     {:igniter, "~> 0.6", only: [:dev], runtime: false}
   ]
 end
@@ -1668,7 +1668,7 @@ Successful assertions with a non-issuer audience emit
 neutral method metadata so a host can measure migration progress and remove
 the extra values. RFC 10070 requires the authorization-server issuer as the
 sole audience for JWT client authentication. Endpoint-audience compatibility
-is deprecated and will be removed in AttestoPhoenix 6.0.
+is deprecated and will be removed in AttestoPhoenix 7.0.
 
 Token introspection releases an active response only to a caller entitled to
 the token. Since 4.3, without `:introspection_authorize`, that is the client

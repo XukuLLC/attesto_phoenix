@@ -107,7 +107,7 @@ defmodule AttestoPhoenix.Config do
       revoked, or wrong-method client. Its return value is ignored. Configure
       this when `:verify_client_secret` accepts only the host client type. The
       legacy `:unknown_client` argument remains as a compatibility fallback
-      through 5.x and will be removed in AttestoPhoenix 6.0.
+      through 6.x and will be removed in AttestoPhoenix 7.0.
     * `:load_principal` - `(subject_id -> {:ok, principal} | {:error,
       :not_found})`. Resolves the subject/principal during protected-resource
       authentication.
@@ -994,7 +994,7 @@ defmodule AttestoPhoenix.Config do
       RFC 10070 requires the issuer identifier as the sole audience for JWT
       client authentication, so measure that event and remove every extra
       audience after the remaining clients migrate. Endpoint-audience
-      compatibility is deprecated and will be removed in AttestoPhoenix 6.0.
+      compatibility is deprecated and will be removed in AttestoPhoenix 7.0.
       Assertions must carry a single scalar `aud` string; JSON arrays (including
       single-member arrays) are rejected.
     * `:client_auth_enforce_fapi_alg_policy` - enforce FAPI's algorithm and
@@ -2438,11 +2438,11 @@ defmodule AttestoPhoenix.Config do
   def table_prefix(%Plug.Conn{} = conn), do: conn |> resolve!() |> table_prefix()
 
   @doc "Resolve the public PostgreSQL schema prefix from a validated config."
-  @deprecated "Use table_prefix/0; schema_prefix/0 will be removed in AttestoPhoenix 6.0"
+  @deprecated "Use table_prefix/0; schema_prefix/0 will be removed in AttestoPhoenix 7.0"
   @spec schema_prefix() :: String.t() | nil
   def schema_prefix, do: table_prefix()
 
-  @deprecated "Use table_prefix/1; schema_prefix/1 will be removed in AttestoPhoenix 6.0"
+  @deprecated "Use table_prefix/1; schema_prefix/1 will be removed in AttestoPhoenix 7.0"
   @spec schema_prefix(t() | Plug.Conn.t()) :: String.t() | nil
   def schema_prefix(%__MODULE__{} = config), do: table_prefix(config)
 
@@ -3746,7 +3746,7 @@ defmodule AttestoPhoenix.Config do
   Endpoint URLs are accepted only when the host lists them in
   `:client_assertion_audiences`; this deprecated compatibility mode is
   nonconforming and enables the audience-injection attack described in the
-  moduledoc. It will be removed in AttestoPhoenix 6.0.
+  moduledoc. It will be removed in AttestoPhoenix 7.0.
   """
   @spec client_assertion_audiences(t()) :: [String.t()]
   def client_assertion_audiences(%__MODULE__{} = config) do

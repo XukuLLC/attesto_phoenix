@@ -64,8 +64,8 @@ defmodule AttestoPhoenix.ClientStore do
   client type. When absent, AttestoPhoenix retains its legacy compatibility call
   to `verify_client_secret(:unknown_client, presented_secret)`, catches callback
   failures, and returns the same generic `invalid_client` response. That
-  sentinel fallback is deprecated, remains through 5.x, and will be removed in
-  AttestoPhoenix 6.0.
+  sentinel fallback is deprecated, remains through 6.x, and will be removed in
+  AttestoPhoenix 7.0.
   """
   @callback verify_dummy_client_secret(presented_secret :: String.t()) :: boolean()
 
