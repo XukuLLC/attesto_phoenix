@@ -540,6 +540,45 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
     |> Enum.each(&Repo.insert_all(RefreshToken, &1, prefix: prefix))
   end
 
+  defp pause_before_tombstone(owner, :before, :insert, [%RefreshFamilyRevocation{}, _opts], result) do
+    if Process.get(:round4_role) == :single, do: pause(owner, :tokens_locked)
+    result
+  end
+
+  defp pause_before_tombstone(_owner, _phase, _operation, _args, result), do: result
+
+  defp issue_refresh(config) do
+    {:ok, issued} =
+      Config.with_request_config(config, fn ->
+        Attesto.RefreshToken.issue(
+          EctoRefreshStore,
+          %{subject: "subject", client_id: "client", issuer: config.issuer, scope: [], resource: [], claims: %{}},
+          issuer: config.issuer
+        )
+      end)
+
+    issued
+  end
+
+  # An unconsumed parent whose next generation already exists is a broken
+  # family, which rotation revokes.
+  defp occupy_next_generation(prefix, issued) do
+    row = Repo.get_by!(RefreshToken, [token_hash: Attesto.Secret.hash(issued.token)], prefix: prefix)
+
+    Repo.insert!(
+      %RefreshToken{
+        token_hash: "occupied",
+        family_id: row.family_id,
+        generation: row.generation + 1,
+        subject: row.subject,
+        client_id: row.client_id,
+        claims: row.claims,
+        expires_at: row.expires_at
+      },
+      prefix: prefix
+    )
+  end
+
   defp advisory_locks_held do
     %{rows: [[count]]} =
       Repo.query!("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")
@@ -592,21 +631,7 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
     with_cleanup(ctx, fn ->
       refresh_families(ctx.prefix, 1_001)
 
-      {:ok, issued} =
-        Config.with_request_config(ctx.config, fn ->
-          Attesto.RefreshToken.issue(
-            EctoRefreshStore,
-            %{
-              subject: "subject",
-              client_id: "client",
-              issuer: ctx.config.issuer,
-              scope: [],
-              resource: [],
-              claims: %{}
-            },
-            issuer: ctx.config.issuer
-          )
-        end)
+      issued = issue_refresh(ctx.config)
 
       owner = self()
 
@@ -645,6 +670,49 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
       assert status == :waiting
       assert {:error, :grant_revoked} = Task.await(rotate, 10_000)
       assert Repo.aggregate(RefreshToken, :count, prefix: ctx.prefix) == 0
+    end)
+  end
+
+  test "a large revocation does not deadlock with a rotation that revokes its family", ctx do
+    assert_no_deadlock(ctx, fn issued ->
+      Attesto.RefreshToken.rotate(EctoRefreshStore, issued.token, client_id: "client", issuer: ctx.config.issuer)
+    end)
+  end
+
+  test "a large revocation does not deadlock with a single family revocation", ctx do
+    assert_no_deadlock(ctx, fn issued -> EctoRefreshStore.revoke_family(issued.family_id) end)
+  end
+
+  # Every path must lock the token table before the revocation table. `work`
+  # stops just before it writes its tombstone, holding its token rows, while the
+  # large revocation queues behind it.
+  defp assert_no_deadlock(ctx, work) do
+    with_cleanup(ctx, fn ->
+      refresh_families(ctx.prefix, 1_001)
+      issued = issue_refresh(ctx.config)
+      occupy_next_generation(ctx.prefix, issued)
+      owner = self()
+
+      hook(&pause_before_tombstone(owner, &1, &2, &3, &4))
+
+      single = task(ctx.config, :single, fn -> work.(issued) end)
+      assert_receive {:tokens_locked, single_pid, _backend}, 5000
+
+      revoke =
+        task(ctx.config, :revoker, fn ->
+          %{rows: [[backend]]} = Repo.query!("SELECT pg_backend_pid()")
+          send(owner, {:revoker_backend, backend})
+          Repo.transaction(fn -> EctoRefreshStore.revoke_families(subject: "subject") end)
+        end)
+
+      assert_receive {:revoker_backend, backend}, 5000
+      wait_for_lock(backend)
+      send(single_pid, :continue)
+
+      refute match?({:postgres, _code, _pg_code}, Task.await(single, 10_000))
+      assert {:ok, {:ok, 1_001}} = Task.await(revoke, 10_000)
+      assert Repo.aggregate(RefreshToken, :count, prefix: ctx.prefix) == 0
+      assert Repo.aggregate(RefreshFamilyRevocation, :count, prefix: ctx.prefix) == 1_002
     end)
   end
 
