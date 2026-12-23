@@ -1,8 +1,9 @@
 # Upgrading to AttestoPhoenix 6.0
 
 AttestoPhoenix 6.0 changes two defaults that let a client act without anyone
-having approved it. No database migration is required. Both changes can be made
-in your host while it still runs 5.x, so deploy them first and upgrade after.
+having approved it, and requires the callback that hides which clients exist. No
+database migration is required. Every change can be made in your host while it
+still runs 5.x, so deploy them first and upgrade after.
 
 ## Return each client's grant types
 
@@ -61,3 +62,38 @@ own records mark as provisioned by you. Do not base that on whether the client
 is confidential.
 
 Hosts that do not enable registration are unaffected.
+
+## Add the dummy secret check
+
+In 6.0, `AttestoPhoenix.Config` raises at boot when `client_secret_basic` or
+`client_secret_post` is supported and no `:verify_dummy_client_secret` callback
+resolves. Both are supported by default. The server calls it for a client that
+does not exist, so that the refusal takes as long as a wrong secret does.
+Implement `c:AttestoPhoenix.ClientStore.verify_dummy_client_secret/1` with the
+same password hash your `verify_client_secret/2` uses:
+
+```elixir
+@impl true
+def verify_dummy_client_secret(_secret), do: Bcrypt.no_user_verify()
+```
+
+or with a flat callback:
+
+```elixir
+verify_dummy_client_secret: &MyApp.OAuth.verify_dummy_client_secret/1
+```
+
+If your `verify_client_secret/2` compares a fast digest, do that same comparison
+against a fixed value. Then delete any `verify_client_secret(:unknown_client, _)`
+clause; 6.0 never calls it.
+
+## Replace removed functions
+
+| Removed | Use |
+| --- | --- |
+| `AttestoPhoenix.Config.schema_prefix/0,1` | `AttestoPhoenix.Config.table_prefix/0,1` |
+| `AttestoPhoenix.Callback.to_fun1/1` | a closure around `AttestoPhoenix.Callback.invoke/2` |
+| `AttestoPhoenix.Schema.DeviceCode.to_pending_view/1` | `c:Attesto.DeviceCodeStore.lookup_user_code/1` on the store |
+| `AttestoPhoenix.VerifierEncryption` | none; nothing in the library used it |
+
+The `:schema_prefix` configuration option is unchanged.

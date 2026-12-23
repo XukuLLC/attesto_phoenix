@@ -138,7 +138,13 @@ if Code.ensure_loaded?(Igniter) do
     # `AttestoPhoenix.Config` keys the config skeleton wires.
     @scaffolds [
       {ClientStore, AttestoPhoenix.ClientStore,
-       [{:load_client, 1}, {:verify_client_secret, 2}, {:client_auth_method, 1}, {:client_grant_types, 1}]},
+       [
+         {:load_client, 1},
+         {:verify_client_secret, 2},
+         {:verify_dummy_client_secret, 1},
+         {:client_auth_method, 1},
+         {:client_grant_types, 1}
+       ]},
       {PrincipalStore, AttestoPhoenix.PrincipalStore,
        [{:load_principal, 1}, {:principal_kinds, 0}, {:build_principal, 3}]},
       {ScopePolicy, AttestoPhoenix.ScopePolicy, [{:authorize_scope, 2}]},
@@ -694,6 +700,9 @@ if Code.ensure_loaded?(Igniter) do
           # stub callbacks the installer generated.
           load_client: {unquote(client_store), :load_client},
           verify_client_secret: {unquote(client_store), :verify_client_secret},
+          # The same password-hash work for a client that does not exist, so
+          # response time does not reveal which clients do.
+          verify_dummy_client_secret: {unquote(client_store), :verify_dummy_client_secret},
           # Read the client's trusted registration, never request credentials.
           # Hosts must implement this callback before authenticating confidential clients.
           client_auth_method: {unquote(client_store), :client_auth_method},
@@ -1974,6 +1983,7 @@ if Code.ensure_loaded?(Igniter) do
 
       igniter
       |> ensure_principal_kinds_callback(callbacks_module)
+      |> ensure_client_store_callback(callbacks_module, {:verify_dummy_client_secret, 1})
       |> ensure_client_store_callback(callbacks_module, {:client_auth_method, 1})
       |> ensure_client_store_callback(callbacks_module, {:client_grant_types, 1})
     end

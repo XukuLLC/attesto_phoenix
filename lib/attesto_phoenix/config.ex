@@ -102,12 +102,12 @@ defmodule AttestoPhoenix.Config do
     * `:verify_client_secret` - `(client, presented_secret -> boolean)`.
       Constant-time client-secret verification (e.g. via
       `Attesto.SecureCompare`). The host owns secret hashing.
-    * `:verify_dummy_client_secret` - optional `(presented_secret -> boolean)`
-      callback that performs the same fixed password-hash work for an unknown,
-      revoked, or wrong-method client. Its return value is ignored. Configure
-      this when `:verify_client_secret` accepts only the host client type. The
-      legacy `:unknown_client` argument remains as a compatibility fallback
-      through 6.x and will be removed in AttestoPhoenix 7.0.
+    * `:verify_dummy_client_secret` - `(presented_secret -> boolean)`. Performs
+      the same fixed password-hash work as `:verify_client_secret` for an
+      unknown, revoked, or wrong-method client, so response time does not reveal
+      which clients exist. Its return value is ignored. Required when
+      `:token_endpoint_auth_methods_supported` includes `client_secret_basic` or
+      `client_secret_post`, as the default does.
     * `:load_principal` - `(subject_id -> {:ok, principal} | {:error,
       :not_found})`. Resolves the subject/principal during protected-resource
       authentication.
@@ -993,8 +993,9 @@ defmodule AttestoPhoenix.Config do
       `[:attesto_phoenix, :client_authentication, :legacy_assertion_audience]`.
       RFC 10070 requires the issuer identifier as the sole audience for JWT
       client authentication, so measure that event and remove every extra
-      audience after the remaining clients migrate. Endpoint-audience
-      compatibility is deprecated and will be removed in AttestoPhoenix 7.0.
+      audience after the remaining clients migrate. The option stays because
+      CIBA Core §7.1 requires an OP to accept its token and backchannel
+      authentication endpoint URLs, which FAPI-CIBA certification exercises.
       Assertions must carry a single scalar `aud` string; JSON arrays (including
       single-member arrays) are rejected.
     * `:client_auth_enforce_fapi_alg_policy` - enforce FAPI's algorithm and
@@ -2437,17 +2438,6 @@ defmodule AttestoPhoenix.Config do
 
   def table_prefix(%Plug.Conn{} = conn), do: conn |> resolve!() |> table_prefix()
 
-  @doc "Resolve the public PostgreSQL schema prefix from a validated config."
-  @deprecated "Use table_prefix/0; schema_prefix/0 will be removed in AttestoPhoenix 7.0"
-  @spec schema_prefix() :: String.t() | nil
-  def schema_prefix, do: table_prefix()
-
-  @deprecated "Use table_prefix/1; schema_prefix/1 will be removed in AttestoPhoenix 7.0"
-  @spec schema_prefix(t() | Plug.Conn.t()) :: String.t() | nil
-  def schema_prefix(%__MODULE__{} = config), do: table_prefix(config)
-
-  def schema_prefix(%Plug.Conn{} = conn), do: conn |> resolve!() |> schema_prefix()
-
   defp restore_request_config(:__attesto_missing_request_config__), do: Process.delete(@request_config_process_key)
 
   defp restore_request_config(previous), do: Process.put(@request_config_process_key, previous)
@@ -3744,9 +3734,9 @@ defmodule AttestoPhoenix.Config do
 
   Defaults to `[config.issuer]`, which is the only RFC 10070-conforming value.
   Endpoint URLs are accepted only when the host lists them in
-  `:client_assertion_audiences`; this deprecated compatibility mode is
-  nonconforming and enables the audience-injection attack described in the
-  moduledoc. It will be removed in AttestoPhoenix 7.0.
+  `:client_assertion_audiences`. That mode does not conform to RFC 10070 and
+  enables the audience-injection attack described in the moduledoc; it exists
+  for clients that follow CIBA Core §7.1.
   """
   @spec client_assertion_audiences(t()) :: [String.t()]
   def client_assertion_audiences(%__MODULE__{} = config) do
@@ -4802,6 +4792,23 @@ defmodule AttestoPhoenix.Config do
     end
   end
 
+  # Without this callback an unknown client is refused faster than a wrong
+  # secret, which tells a caller which client identifiers exist.
+  defp validate_dummy_client_secret!(config) do
+    methods = token_endpoint_auth_methods_supported(config)
+
+    if Enum.any?(~w(client_secret_basic client_secret_post), &(&1 in methods)) and
+         is_nil(verify_dummy_client_secret_fun(config)) do
+      raise ArgumentError,
+            "AttestoPhoenix.Config: :verify_dummy_client_secret is required when " <>
+              ":token_endpoint_auth_methods_supported includes client_secret_basic or " <>
+              "client_secret_post. It must do the same password-hash work as " <>
+              ":verify_client_secret, so that response time does not reveal which clients exist. " <>
+              "Add a `verify_dummy_client_secret: &MyApp.AuthZ.verify_dummy_client_secret/1` " <>
+              "callback, or implement it in the `:client_store` module."
+    end
+  end
+
   # Without a consent callback the authorization endpoint treats a confidential
   # client as trusted by the operator. A dynamic registrant chooses its own
   # authentication method, so that inference does not hold once registration is
@@ -5233,6 +5240,7 @@ defmodule AttestoPhoenix.Config do
               "`registration_enabled: false` so no registration endpoint is mounted."
     end
 
+    validate_dummy_client_secret!(config)
     validate_registration_consent!(config)
     validate_logout!(config)
     validate_ciba!(config)

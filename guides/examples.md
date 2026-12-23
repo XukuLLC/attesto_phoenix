@@ -63,6 +63,7 @@ AttestoPhoenix.Config.new(
   # Client registry (AttestoPhoenix.ClientStore).
   load_client: &MyApp.AuthZ.load_client/1,
   verify_client_secret: &MyApp.AuthZ.verify_client_secret/2,
+  verify_dummy_client_secret: &MyApp.AuthZ.verify_dummy_client_secret/1,
   client_auth_method: &MyApp.AuthZ.client_auth_method/1,
   client_grant_types: &MyApp.AuthZ.client_grant_types/1,
   client_id: &MyApp.AuthZ.client_id/1,
@@ -111,6 +112,7 @@ AttestoPhoenix.Config.new(
   # A public client presents no secret; verification always fails closed if a
   # secret is somehow presented.
   verify_client_secret: fn _client, _secret -> false end,
+  verify_dummy_client_secret: fn _secret -> false end,
   client_id: &MyApp.AuthZ.client_id/1,
   client_redirect_uris: &MyApp.AuthZ.client_redirect_uris/1,
   client_public?: fn _client -> true end,
@@ -155,6 +157,7 @@ AttestoPhoenix.Config.new(
 
   load_client: &MyApp.AuthZ.load_client/1,
   verify_client_secret: fn _client, _secret -> false end,
+  verify_dummy_client_secret: fn _secret -> false end,
   client_id: &MyApp.AuthZ.client_id/1,
   # Registered as `http://127.0.0.1:0/cb` (and/or `http://[::1]:0/cb`) - the
   # port is ignored under §7.3, so any placeholder will do. Prefer the literal

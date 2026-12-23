@@ -45,7 +45,7 @@ config :attesto_phoenix, otp_app: :my_app, repo: MyApp.Repo
 ## 3. Map your existing client store
 
 Your old provider already has a client table. Point `:load_client`,
-`:verify_client_secret`, `:client_auth_method`, `:client_grant_types`, `:client_id`,
+`:verify_client_secret`, `:verify_dummy_client_secret`, `:client_auth_method`, `:client_grant_types`, `:client_id`,
 `:client_redirect_uris`, and `:client_public?` at it. You do not need to migrate the rows into a new schema;
 you need callbacks that read your existing rows.
 

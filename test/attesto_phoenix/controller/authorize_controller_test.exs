@@ -147,6 +147,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeControllerTest do
         keystore: __MODULE__.TestKeystore,
         repo: __MODULE__.NoRepo,
         load_client: &__MODULE__.load_client/1,
+        verify_dummy_client_secret: fn _secret -> false end,
         verify_client_secret: &__MODULE__.verify_secret/2,
         load_principal: &__MODULE__.load_principal/1,
         client_id: &__MODULE__.client_id/1,

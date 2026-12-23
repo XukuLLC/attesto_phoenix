@@ -79,6 +79,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DcrClientCredentialsTest do
       keystore: :unused,
       repo: :unused,
       load_client: fn _id -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       load_principal: fn _subject -> {:error, :not_found} end,
       register_client: fn attrs -> {:ok, attrs} end,
@@ -150,6 +151,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DcrClientCredentialsTest do
       keystore: __MODULE__.Keystore,
       repo: StubRepo,
       load_client: fn _ -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _given -> false end,
       load_principal: fn _ -> {:error, :not_found} end,
       client_public?: fn _client -> false end,
@@ -188,6 +190,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DcrClientCredentialsTest do
       repo: StubRepo,
       require_https: false,
       load_client: fn id -> if id == client_id, do: {:ok, client}, else: {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn
         %{secret: s}, given -> s == given
         _client, _given -> false
@@ -244,6 +247,7 @@ defmodule AttestoPhoenix.AuthorizationServer.DcrClientCredentialsTest do
           {:error, :not_found}
         end
       end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _given -> false end,
       client_public?: fn _client -> false end,
       client_auth_method: fn loaded -> loaded.auth_method end,

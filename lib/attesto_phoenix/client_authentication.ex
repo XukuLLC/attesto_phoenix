@@ -119,12 +119,11 @@ defmodule AttestoPhoenix.ClientAuthentication do
 
   ## Security details preserved
 
-    * On an unknown/revoked client, the optional
-      `verify_dummy_client_secret/1` callback runs so the lookup-failure path
-      matches the wrong-secret path in observable timing (RFC 6749 §2.3 /
-      OWASP). The legacy fallback invokes `verify_client_secret/2` with
-      `:unknown_client` and contains callback failures; it remains through 6.x
-      and is removed in 7.0.
+    * On an unknown/revoked client, the `verify_dummy_client_secret/1` callback
+      runs so the lookup-failure path matches the wrong-secret path in
+      observable timing (RFC 6749 §2.3 / OWASP). `AttestoPhoenix.Config`
+      requires it whenever a client-secret method is supported. A failure in
+      it is logged and does not change the response.
     * Every client-authentication failure returns the single generic
       `invalid_client` "client authentication failed" message, so an attacker
       cannot tell an unknown client from a wrong secret.
@@ -871,7 +870,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
   # checked here without a separate predicate (RFC 7009 semantics for an
   # already-revoked client).
   defp verify_confidential_client(config, _client_id, "", _method) do
-    reject_confidential_client(config, Config.verify_client_secret_fun(config), "", :client_secret_invalid)
+    reject_confidential_client(config, "", :client_secret_invalid)
   end
 
   defp verify_confidential_client(config, client_id, secret, method) do
@@ -881,17 +880,17 @@ defmodule AttestoPhoenix.ClientAuthentication do
     # the remote document so one invalid Basic/post request cannot trigger
     # network work, but retain the same dummy-secret path as an unknown client.
     if ClientIdMetadata.cimd_client_id?(client_id, config) do
-      reject_confidential_client(config, verify_client_secret, secret, :client_auth_method_mismatch)
+      reject_confidential_client(config, secret, :client_auth_method_mismatch)
     else
       case resolve_client_detailed(config, client_id) do
         {:ok, client} ->
           verify_resolved_confidential_client(config, client, client_id, secret, method, verify_client_secret)
 
         {:error, :revoked} ->
-          reject_confidential_client(config, verify_client_secret, secret, :client_revoked)
+          reject_confidential_client(config, secret, :client_revoked)
 
         {:error, _reason} ->
-          reject_confidential_client(config, verify_client_secret, secret, :client_unknown)
+          reject_confidential_client(config, secret, :client_unknown)
       end
     end
   end
@@ -904,7 +903,7 @@ defmodule AttestoPhoenix.ClientAuthentication do
       {:error, _reason} ->
         # A known client using the wrong registered method must take the same
         # password-work path as an unknown identifier.
-        reject_confidential_client(config, verify_client_secret, secret, :client_auth_method_mismatch)
+        reject_confidential_client(config, secret, :client_auth_method_mismatch)
     end
   end
 
@@ -917,23 +916,30 @@ defmodule AttestoPhoenix.ClientAuthentication do
   end
 
   # RFC 6749 §2.3 / OWASP: do not leak whether the client exists, is revoked,
-  # uses another registered method, or is a CIMD URL. Prefer the explicit
-  # one-argument dummy-work callback. Retain the `:unknown_client` call only as
-  # a contained compatibility fallback through 6.x; it is removed in 7.0.
-  defp reject_confidential_client(config, verify_client_secret, secret, reason) do
-    _ = safely_run_dummy_secret_work(config, verify_client_secret, secret)
+  # uses another registered method, or is a CIMD URL. The dummy-work callback
+  # spends the time a real verification would.
+  defp reject_confidential_client(config, secret, reason) do
+    run_dummy_secret_work(config, secret)
     {:error, error(@error_invalid_client, @client_auth_failed, reason)}
   end
 
-  defp safely_run_dummy_secret_work(config, verify_client_secret, secret) do
+  # The callback's failure must not turn an unknown client into a distinguishable
+  # response, and must not go unnoticed: without its work the timing differs.
+  defp run_dummy_secret_work(config, secret) do
     case Config.verify_dummy_client_secret_fun(config) do
-      nil -> invoke(verify_client_secret, [:unknown_client, secret])
+      nil -> :ok
       callback -> invoke(callback, [secret])
     end
+
+    :ok
   rescue
-    _error -> false
+    _error -> log_dummy_secret_failure()
   catch
-    _kind, _reason -> false
+    _kind, _reason -> log_dummy_secret_failure()
+  end
+
+  defp log_dummy_secret_failure do
+    Logger.error("verify_dummy_client_secret callback failed; unknown clients are distinguishable by timing")
   end
 
   defp verify_private_key_jwt_client(config, policy, assertion) do
@@ -1423,7 +1429,6 @@ defmodule AttestoPhoenix.ClientAuthentication do
   # Callback invocation delegates to `AttestoPhoenix.Callback`, except that an
   # absent (`nil`) callback is the `:no_callback` sentinel its callers branch
   # on (rather than raising a FunctionClauseError).
-  defp invoke(nil, _args), do: :no_callback
   defp invoke(callback, args), do: Callback.invoke(callback, args)
 
   defp error(code, description, reason) do

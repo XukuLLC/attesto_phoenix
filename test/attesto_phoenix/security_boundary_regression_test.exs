@@ -249,6 +249,7 @@ defmodule AttestoPhoenix.SecurityBoundaryRegressionTest do
         @client_id -> {:ok, @client}
         _other -> {:error, :not_found}
       end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       load_principal: fn _subject -> {:error, :not_found} end,
       client_id: fn client -> client.id end,
@@ -285,6 +286,7 @@ defmodule AttestoPhoenix.SecurityBoundaryRegressionTest do
       keystore: :unused,
       repo: :unused,
       load_client: fn _client_id -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       load_principal: fn _subject -> {:error, :not_found} end,
       register_client: fn attrs -> {:ok, attrs} end,

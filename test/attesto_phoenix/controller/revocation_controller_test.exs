@@ -107,11 +107,9 @@ defmodule AttestoPhoenix.Controller.RevocationControllerTest do
         @public_client_id -> {:ok, %{id: @public_client_id}}
         _other -> {:error, :not_found}
       end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn
         %{id: @client_id}, presented -> presented == @client_secret
-        # The endpoint runs a dummy verify against :unknown_client on a lookup
-        # failure to equalize timing (RFC 6749 §2.3); it must always fail.
-        :unknown_client, _presented -> false
       end,
       load_principal: fn _subject -> {:error, :not_found} end
     ]
@@ -159,6 +157,7 @@ defmodule AttestoPhoenix.Controller.RevocationControllerTest do
         client_auth_method: fn _client -> "private_key_jwt" end,
         client_jwks: fn _client -> %{"keys" => [public_key]} end,
         replay_check: fn _key, _ttl -> :ok end,
+        verify_dummy_client_secret: fn _secret -> send(self(), :dummy_verification_called) end,
         verify_client_secret: fn _client, _secret ->
           send(self(), :secret_verification_called)
           false
@@ -302,7 +301,8 @@ defmodule AttestoPhoenix.Controller.RevocationControllerTest do
       assert result.status == 401
       assert get_resp_header(result, "www-authenticate") == [~s(Basic realm="OAuth")]
       refute_received {:revoked, _family}
-      assert_received :secret_verification_called
+      assert_received :dummy_verification_called
+      refute_received :dummy_verification_called
       refute_received :secret_verification_called
     end
 
@@ -627,6 +627,7 @@ defmodule AttestoPhoenix.Controller.RevocationControllerTest do
             "client space" -> {:ok, %{id: "client space"}}
             _other -> {:error, :not_found}
           end,
+          verify_dummy_client_secret: fn _secret -> false end,
           verify_client_secret: fn
             %{id: "client space"}, "p+ss:word" -> true
             _client, _secret -> false

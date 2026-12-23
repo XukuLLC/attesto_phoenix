@@ -1295,7 +1295,7 @@ The token endpoint also enforces the document's `grant_types` declaration.
 The preferred install surface groups host-owned callbacks by concern:
 
 - **client registry** -> `:client_store`
-  (`load_client`, `verify_client_secret`, `client_auth_method`, `client_grant_types`,
+  (`load_client`, `verify_client_secret`, `verify_dummy_client_secret`, `client_auth_method`, `client_grant_types`,
   `client_jwks`, client metadata)
 - **principals** -> `:principal_store`
   (`load_principal`, `build_principal`, `build_refresh_principal`, principal kinds)
@@ -1667,8 +1667,10 @@ Successful assertions with a non-issuer audience emit
 `[:attesto_phoenix, :client_authentication, :legacy_assertion_audience]` with
 neutral method metadata so a host can measure migration progress and remove
 the extra values. RFC 10070 requires the authorization-server issuer as the
-sole audience for JWT client authentication. Endpoint-audience compatibility
-is deprecated and will be removed in AttestoPhoenix 7.0.
+sole audience for JWT client authentication. The option
+stays, off by default, because CIBA Core §7.1 requires an OP to accept its
+token and backchannel authentication endpoint URLs and FAPI-CIBA certification
+exercises that.
 
 Token introspection releases an active response only to a caller entitled to
 the token. Since 4.3, without `:introspection_authorize`, that is the client
@@ -2402,6 +2404,7 @@ destination that must not receive those values.
 - `token mint failed`
 - `token operation failed`
 - `userinfo: the client's userinfo_signed_response_alg is not a supported signing algorithm`
+- `verify_dummy_client_secret callback failed; unknown clients are distinguishable by timing`
 
 ## Database migration
 

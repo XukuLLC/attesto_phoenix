@@ -212,6 +212,7 @@ defmodule AttestoPhoenix.Plug.PutConfigTest do
         repo: Repo,
         schema_prefix: "put_config_prefix",
         load_client: fn _client_id -> :error end,
+        verify_dummy_client_secret: fn _secret -> false end,
         verify_client_secret: fn _client, _secret -> false end,
         load_principal: fn _subject -> {:error, :not_found} end,
         principal_kinds: [PrincipalKind.new("user", "usr_")]

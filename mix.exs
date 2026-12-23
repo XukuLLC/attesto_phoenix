@@ -213,6 +213,9 @@ defmodule AttestoPhoenix.MixProject do
       # Hidden functions that the changelog and one moduledoc name; render
       # them as code without links.
       skip_code_autolink_to: [
+        "AttestoPhoenix.Callback.to_fun1/1",
+        "AttestoPhoenix.Config.schema_prefix/0,1",
+        "AttestoPhoenix.Schema.DeviceCode.to_pending_view/1",
         "c:Attesto.CodeStore.get/1",
         "AttestoPhoenix.Store.EctoCodeStore.get/1",
         "AttestoPhoenix.Store.EctoCodeStore.take/1",

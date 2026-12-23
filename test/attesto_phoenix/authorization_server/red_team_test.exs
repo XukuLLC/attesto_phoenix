@@ -56,6 +56,7 @@ defmodule AttestoPhoenix.AuthorizationServer.RedTeamTest do
         "client-1" -> {:ok, @client}
         _ -> {:error, :not_found}
       end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, given -> given == "secret-1" end,
       load_principal: fn _ -> {:error, :not_found} end,
       client_public?: fn client -> Map.get(client, :public?, false) end,

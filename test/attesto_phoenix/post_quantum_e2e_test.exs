@@ -417,6 +417,7 @@ defmodule AttestoPhoenix.PostQuantumE2ETest do
         PrincipalKind.new("client", "oc_", required_claims: [{"client_id", :non_empty_string}])
       ],
       load_client: fn _ -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _, _ -> false end,
       load_principal: fn _ -> {:error, :not_found} end
     )
@@ -447,6 +448,7 @@ defmodule AttestoPhoenix.PostQuantumE2ETest do
             "oc_pq-client" -> {:ok, %{id: "oc_pq-client", secret: "pq-secret"}}
             _ -> {:error, :not_found}
           end,
+          verify_dummy_client_secret: fn _secret -> false end,
           verify_client_secret: fn %{secret: expected}, given -> expected == given end,
           client_auth_method: fn _client -> :client_secret_post end,
           client_grant_types: fn _client -> ["authorization_code", "refresh_token", "client_credentials"] end,

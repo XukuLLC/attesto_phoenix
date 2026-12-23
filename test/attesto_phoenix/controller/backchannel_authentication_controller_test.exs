@@ -66,6 +66,7 @@ defmodule AttestoPhoenix.Controller.BackchannelAuthenticationControllerTest do
         "signed-1" -> {:ok, signed_client}
         _ -> {:error, :not_found}
       end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn
         %{secret: s}, given -> s == given
         _no_secret, _given -> false

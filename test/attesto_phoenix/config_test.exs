@@ -107,6 +107,8 @@ defmodule AttestoPhoenix.ConfigTest do
     @impl AttestoPhoenix.ClientStore
     def verify_client_secret(_client, _secret), do: true
     @impl AttestoPhoenix.ClientStore
+    def verify_dummy_client_secret(_secret), do: false
+    @impl AttestoPhoenix.ClientStore
     def client_id(_client), do: "store-client-id"
     @impl AttestoPhoenix.ClientStore
     def client_jwks(_client), do: %{"keys" => []}
@@ -164,6 +166,8 @@ defmodule AttestoPhoenix.ConfigTest do
     @impl true
     def verify_client_secret(_client, _secret), do: false
     @impl true
+    def verify_dummy_client_secret(_secret), do: false
+    @impl true
     def client_auth_method(_client), do: "client_secret_post"
   end
 
@@ -215,7 +219,7 @@ defmodule AttestoPhoenix.ConfigTest do
     def rotate(_hash, _child, _successor), do: :error
   end
 
-  # A ClientStore exporting only the two required callbacks; its optional
+  # A ClientStore exporting only the callbacks a default server requires; its optional
   # callbacks are absent so the resolver falls through to nil for them.
   defmodule RequiredOnlyStore do
     @behaviour AttestoPhoenix.ClientStore
@@ -224,6 +228,8 @@ defmodule AttestoPhoenix.ConfigTest do
     def load_client(_client_id), do: {:error, :not_found}
     @impl true
     def verify_client_secret(_client, _secret), do: false
+    @impl true
+    def verify_dummy_client_secret(_secret), do: false
   end
 
   # A module installed as :client_store that omits the required
@@ -283,6 +289,7 @@ defmodule AttestoPhoenix.ConfigTest do
       repo: __MODULE__.Repo,
       audience: "https://api.example.com",
       load_client: fn _ -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _, _ -> false end,
       load_principal: fn _ -> {:error, :not_found} end
     ]
@@ -1371,6 +1378,7 @@ defmodule AttestoPhoenix.ConfigTest do
       cfg =
         config(
           load_client: fn id -> {:ok, {:loaded, id}} end,
+          verify_dummy_client_secret: fn _secret -> false end,
           verify_client_secret: fn _client, secret -> secret == "good" end
         )
 
@@ -1911,6 +1919,7 @@ defmodule AttestoPhoenix.ConfigTest do
         keystore: __MODULE__.Keystore,
         repo: __MODULE__.Repo,
         load_client: fn _ -> {:error, :not_found} end,
+        verify_dummy_client_secret: fn _secret -> false end,
         verify_client_secret: fn _, _ -> false end,
         load_principal: fn _ -> {:error, :not_found} end
       ]
@@ -2119,6 +2128,26 @@ defmodule AttestoPhoenix.ConfigTest do
 
       assert Config.to_attesto_config(cfg, principal_kinds: [Attesto.PrincipalKind.new("user", "usr_")]).audience ==
                "https://api.example.com"
+    end
+  end
+
+  describe ":verify_dummy_client_secret" do
+    test "is required while a client-secret method is supported" do
+      for methods <- [["client_secret_basic"], ["client_secret_post", "private_key_jwt"]] do
+        assert_raise ArgumentError, ~r/:verify_dummy_client_secret is required/, fn ->
+          config(verify_dummy_client_secret: nil, token_endpoint_auth_methods_supported: methods)
+        end
+      end
+
+      assert_raise ArgumentError, ~r/:verify_dummy_client_secret is required/, fn ->
+        config(verify_dummy_client_secret: nil)
+      end
+    end
+
+    test "is not required without a client-secret method" do
+      built = config(verify_dummy_client_secret: nil, token_endpoint_auth_methods_supported: ["private_key_jwt"])
+
+      assert Config.verify_dummy_client_secret_fun(built) == nil
     end
   end
 

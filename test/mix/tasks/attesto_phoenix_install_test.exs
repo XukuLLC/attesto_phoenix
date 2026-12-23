@@ -781,6 +781,7 @@ defmodule Mix.Tasks.AttestoPhoenix.InstallTest do
       assert client_store =~ "@behaviour AttestoPhoenix.ClientStore"
       assert client_store =~ "def load_client(_arg1) do"
       assert client_store =~ "def verify_client_secret(_arg1, _arg2) do"
+      assert client_store =~ "def verify_dummy_client_secret(_arg1) do"
       assert client_store =~ "def client_auth_method(_arg1) do"
       assert client_store =~ "implement client_auth_method/1"
       assert client_store =~ "def client_grant_types(_client), do: nil"
@@ -816,6 +817,7 @@ defmodule Mix.Tasks.AttestoPhoenix.InstallTest do
             principal_kinds: [PrincipalKind.new("user", "usr_")],
             load_client: fn _client_id -> {:error, :not_found} end,
             verify_client_secret: fn _client, _secret -> false end,
+            verify_dummy_client_secret: fn _secret -> false end,
             load_principal: fn _subject -> {:error, :not_found} end
           )
         )
@@ -2354,6 +2356,7 @@ defmodule Mix.Tasks.AttestoPhoenix.InstallTest do
       repo: GeneratedRepo,
       load_client: fn _ -> {:error, :not_found} end,
       verify_client_secret: fn _, _ -> false end,
+      verify_dummy_client_secret: fn _secret -> false end,
       load_principal: fn _ -> {:error, :not_found} end
     )
 

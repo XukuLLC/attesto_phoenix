@@ -104,6 +104,7 @@ defmodule AttestoPhoenix.NativeAppLoopbackE2ETest do
   def load_client(_), do: {:error, :not_found}
 
   def verify_client_secret(_client, _secret), do: false
+  def verify_dummy_client_secret(_secret), do: false
   def load_principal(_subject), do: {:error, :not_found}
   def client_id(%{id: id}), do: id
   def client_native?(client), do: Map.get(client, :native?, false)
@@ -177,6 +178,7 @@ defmodule AttestoPhoenix.NativeAppLoopbackE2ETest do
       keystore: Keystore,
       repo: NoRepo,
       load_client: &__MODULE__.load_client/1,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: &__MODULE__.verify_client_secret/2,
       load_principal: &__MODULE__.load_principal/1,
       client_id: &__MODULE__.client_id/1,

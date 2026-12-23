@@ -262,10 +262,6 @@ defmodule AttestoPhoenix.SchemaPrefixTest do
     assert_raise ArgumentError, ~r/:table_prefix was removed in 3\.0.*:schema_prefix/, fn ->
       config_module.table_prefix(stale_config)
     end
-
-    assert_raise ArgumentError, ~r/:table_prefix was removed in 3\.0.*:schema_prefix/, fn ->
-      config_module.schema_prefix(stale_config)
-    end
   end
 
   defp config(overrides) do
@@ -277,6 +273,7 @@ defmodule AttestoPhoenix.SchemaPrefixTest do
           keystore: Keystore,
           repo: AttestoPhoenix.TestRepo,
           load_client: fn _ -> {:error, :not_found} end,
+          verify_dummy_client_secret: fn _secret -> false end,
           verify_client_secret: fn _, _ -> false end,
           load_principal: fn _ -> {:error, :not_found} end
         ],

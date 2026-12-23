@@ -334,6 +334,7 @@ defmodule AttestoPhoenix.VerifierTest do
       keystore: Keystore,
       repo: __MODULE__.Repo,
       load_client: fn _ -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _, _ -> false end,
       load_principal: fn _ -> {:error, :not_found} end,
       presentation_session_store: Store,

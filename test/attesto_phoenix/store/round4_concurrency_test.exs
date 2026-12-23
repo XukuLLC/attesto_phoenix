@@ -87,6 +87,7 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
         refresh_store: EctoRefreshStore,
         sweep_interval_ms: 600_000,
         load_client: fn _ -> {:error, :not_found} end,
+        verify_dummy_client_secret: fn _secret -> false end,
         verify_client_secret: fn _, _ -> false end,
         load_principal: fn _ -> {:error, :not_found} end
       )

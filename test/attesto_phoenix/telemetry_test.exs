@@ -1453,6 +1453,7 @@ defmodule AttestoPhoenix.TelemetryTest do
             "revoked-client" -> {:error, :revoked}
             _ -> {:error, :not_found}
           end,
+          verify_dummy_client_secret: fn _secret -> false end,
           verify_client_secret: fn %{secret: expected}, given -> expected == given end,
           client_auth_method: fn _client -> :client_secret_post end,
           client_grant_types: fn _client -> ["authorization_code", "refresh_token", "client_credentials"] end,
@@ -1478,6 +1479,7 @@ defmodule AttestoPhoenix.TelemetryTest do
       keystore: Keystore,
       repo: __MODULE__.Repo,
       load_client: fn _id -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       load_principal: fn _subject -> {:error, :not_found} end,
       register_client: fn attrs -> {:ok, attrs} end,
@@ -1510,6 +1512,7 @@ defmodule AttestoPhoenix.TelemetryTest do
             "auth-client" -> {:ok, %{id: "auth-client", public?: true}}
             _ -> {:error, :not_found}
           end,
+          verify_dummy_client_secret: fn _secret -> false end,
           verify_client_secret: fn _, _ -> false end,
           client_public?: fn client -> Map.get(client, :public?, false) end,
           client_redirect_uris: fn _client -> [@redirect_uri] end,

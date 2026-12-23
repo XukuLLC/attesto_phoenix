@@ -127,6 +127,7 @@ defmodule AttestoPhoenix.Store.SweeperTest do
       keystore: FakeKeystore,
       repo: RecordingRepo,
       load_client: fn _ -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _, _ -> false end,
       load_principal: fn _ -> {:error, :not_found} end
     ]
@@ -878,31 +879,6 @@ defmodule AttestoPhoenix.Store.SweeperTest do
 
   describe "store check and runtime signal" do
     import ExUnit.CaptureLog
-
-    test "the deprecated single-target signal delegates to the batched path" do
-      prefix = "compat_signal_#{System.unique_integer([:positive])}"
-      handler_id = {__MODULE__, :compat_signal, make_ref()}
-
-      :telemetry.attach(
-        handler_id,
-        [:attesto_phoenix, :store, :sweeper_unsupervised],
-        &__MODULE__.handle_telemetry/4,
-        self()
-      )
-
-      on_exit(fn -> :telemetry.detach(handler_id) end)
-      unsupervised = Function.capture(Signal, :unsupervised, 1)
-
-      capture_log([format: "$message $metadata\n", metadata: [:repo, :schema_prefix]], fn ->
-        assert :ok = unsupervised.({RecordingRepo, prefix})
-
-        assert_receive {:telemetry_event, [:attesto_phoenix, :store, :sweeper_unsupervised], %{count: 1},
-                        %{repo: RecordingRepo, schema_prefix: ^prefix}},
-                       1_000
-
-        await_signal_idle()
-      end)
-    end
 
     test "emits loud warning and telemetry with safe scalars and conventional count" do
       prefix = "signal_test_#{System.unique_integer([:positive])}"

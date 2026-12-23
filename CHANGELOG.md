@@ -27,6 +27,9 @@ See the [6.0 upgrade guide](guides/upgrade_6_0.md).
 - Previously, `registration_enabled: true` without `:consent` booted and granted
   consent implicitly to confidential clients. Now `AttestoPhoenix.Config` raises
   unless `authorization_code` is excluded from `:grant_types_supported`.
+- Previously, `:verify_dummy_client_secret` was optional. Now
+  `AttestoPhoenix.Config` raises without it when `client_secret_basic` or
+  `client_secret_post` is supported, as they are by default.
 - Previously, a client could use every supported grant when `:client_grant_types`
   was unset or returned `nil`. Now `client_credentials`,
   `urn:ietf:params:oauth:grant-type:token-exchange` and
@@ -35,15 +38,27 @@ See the [6.0 upgrade guide](guides/upgrade_6_0.md).
 
 ### Added
 
-- `mix attesto_phoenix.install` scaffolds and wires `client_grant_types/1`.
+- `mix attesto_phoenix.install` scaffolds and wires `client_grant_types/1` and
+  `verify_dummy_client_secret/1`.
 - Telemetry reason `:client_grant_types_not_configured`.
 
-### Deprecated
+### Removed
 
-- The features announced for removal in 6.0 are kept, and their notices now name
-  7.0: the `:unknown_client` argument to `verify_client_secret/2`, endpoint URLs
-  in `:client_assertion_audiences`, `Config.schema_prefix/0,1`,
-  `Callback.to_fun1/1` and `Schema.DeviceCode.to_pending_view/1`.
+- The `verify_client_secret(:unknown_client, secret)` fallback. The server
+  called it for an unknown, revoked or wrong-method client when
+  `:verify_dummy_client_secret` was not configured. A callback written for the
+  host's own client type raised at once, the error was swallowed, and unknown
+  clients were refused faster than wrong secrets.
+- `AttestoPhoenix.Config.schema_prefix/0,1` (use `table_prefix/0,1`),
+  `AttestoPhoenix.Callback.to_fun1/1`,
+  `AttestoPhoenix.Schema.DeviceCode.to_pending_view/1` and the unused
+  `AttestoPhoenix.VerifierEncryption`. The `:schema_prefix` option stays.
+
+### Changed
+
+- Endpoint URLs in `:client_assertion_audiences` are no longer scheduled for
+  removal. The option stays off by default. CIBA Core §7.1 requires an OP to
+  accept those URLs, and FAPI-CIBA certification exercises it.
 
 ## [5.6.0] - 2026-12-23
 

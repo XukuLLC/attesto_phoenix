@@ -24,6 +24,7 @@ defmodule AttestoPhoenix.AuthorizationServer.RegistrationTest do
       keystore: StubKeystore,
       repo: StubRepo,
       load_client: fn _id -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _client, _secret -> false end,
       load_principal: fn _sub -> {:error, :not_found} end,
       registration_enabled: true,

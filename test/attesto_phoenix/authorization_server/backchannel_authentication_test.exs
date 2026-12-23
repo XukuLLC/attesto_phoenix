@@ -41,6 +41,7 @@ defmodule AttestoPhoenix.AuthorizationServer.BackchannelAuthenticationTest do
       keystore: StubKeystore,
       repo: StubRepo,
       load_client: fn _ -> {:error, :not_found} end,
+      verify_dummy_client_secret: fn _secret -> false end,
       verify_client_secret: fn _c, _g -> false end,
       load_principal: fn _ -> {:error, :not_found} end,
       client_id: fn client -> Map.get(client, :id) end,
