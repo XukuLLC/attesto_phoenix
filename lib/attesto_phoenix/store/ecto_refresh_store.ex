@@ -308,7 +308,9 @@ defmodule AttestoPhoenix.Store.EctoRefreshStore do
   together under an `EXCLUSIVE` lock on the revocation and refresh-token tables
   instead of one lock per family, which would exhaust PostgreSQL's shared lock
   table. Refresh-token issuance, rotation and revocation wait until that
-  transaction ends, so commit it promptly. Reads are not blocked.
+  transaction ends, so commit it promptly. Reads are not blocked. Make it the
+  first refresh-token write in that transaction: two transactions that have each
+  written refresh tokens and then both ask for the table lock deadlock.
 
   The session identifier is matched inside the `claims` JSONB column under the
   criteria's `:sid_claim` key, not a dedicated column, so it needs no
@@ -351,14 +353,16 @@ defmodule AttestoPhoenix.Store.EctoRefreshStore do
 
   # EXCLUSIVE conflicts with the row locks and writes every rotation, insert and
   # revocation takes, including those of a node that predates this path, and is
-  # one lock-table entry per table. The revocation table comes first because
-  # revoke_rows!/2 writes it first. The families are read again under the lock:
+  # one lock-table entry per table. The token table comes first, as in every
+  # other path: LOCK TABLE takes the tables one at a time, so the opposite order
+  # deadlocks with a transaction that has locked token rows and is about to
+  # write a revocation. The families are read again under the lock:
   # a concurrent revocation may have removed some, and a concurrent grant may
   # have committed another.
   defp revoke_under_table_lock(repo, query, prefix) do
     Sweeper.check_running_for_store(repo, prefix)
     opts = [prefix: prefix, log: false, telemetry_event: nil]
-    tables = Enum.map_join([RefreshFamilyRevocation, RefreshToken], ", ", &StoreEcto.quoted_table(&1, prefix))
+    tables = Enum.map_join([RefreshToken, RefreshFamilyRevocation], ", ", &StoreEcto.quoted_table(&1, prefix))
     repo.query!("LOCK TABLE #{tables} IN EXCLUSIVE MODE", [], log: false, telemetry_event: nil)
 
     family_ids = matching_family_ids(repo, query, prefix)
@@ -950,9 +954,10 @@ defmodule AttestoPhoenix.Store.EctoRefreshStore do
     )
   end
 
+  # Locks the token rows before writing the revocation. A rotation that revokes
+  # its family already holds its parent row, and revoke_under_table_lock/3 takes
+  # the tables in the same order.
   defp revoke_rows!(family_id, prefix) do
-    mark_family_revoked!(family_id, prefix)
-
     repo().all(
       from(r in RefreshToken,
         where: r.family_id == ^family_id,
@@ -964,6 +969,8 @@ defmodule AttestoPhoenix.Store.EctoRefreshStore do
       log: false,
       telemetry_event: nil
     )
+
+    mark_family_revoked!(family_id, prefix)
 
     repo().delete_all(
       from(r in RefreshToken, where: r.family_id == ^family_id),

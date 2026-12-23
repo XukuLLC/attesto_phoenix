@@ -6,6 +6,20 @@ functions and behaviour contracts remain compatible within 6.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [Unreleased]
+
+### Fixed
+
+- `AttestoPhoenix.Revocation` and `EctoRefreshStore.revoke_families/1`, called
+  inside a host transaction and matching more than 1,000 refresh families, no
+  longer deadlock with a concurrent refresh that finds its family corrupt and
+  revokes it. PostgreSQL aborted one of the two transactions, which could roll
+  back the host's change along with the revocation. Every path now locks the
+  refresh-token table before the family-revocation table. The bug was introduced
+  in 5.5.1. No migration is required. During a rolling deploy, a large
+  revocation on one version can still deadlock with a family revocation on the
+  other; PostgreSQL rolls one back, and it can be retried.
+
 ## [6.0.0] - 2026-12-23
 
 See the [6.0 upgrade guide](guides/upgrade_6_0.md).
