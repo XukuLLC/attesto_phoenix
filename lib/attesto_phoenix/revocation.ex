@@ -26,6 +26,10 @@ defmodule AttestoPhoenix.Revocation do
   multiple calls in one transaction. Inside a host transaction, a call that
   matches more than 1,000 refresh families locks the refresh tables instead of
   each family; other refresh-token writes wait until that transaction ends.
+  Every path locks the refresh-token table before the family-revocation table.
+  Revoke one subject or client per transaction: a transaction that has already
+  written refresh tokens can deadlock with another one when either then makes
+  such a large call.
 
   Sweeps skip locked rows, so they never wait for a revocation. Scheduled
   sweeps release each step's locks before the next step.
