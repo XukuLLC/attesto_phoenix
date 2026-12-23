@@ -47,6 +47,25 @@ defmodule AttestoPhoenix.Plug.RequireScopesTest do
     refute_received {:event, _}
   end
 
+  test "a custom transport that sends without halting cannot let a refused request continue" do
+    transport = fn conn, status, body -> send_resp(conn, status, JSON.encode!(body)) end
+
+    forbidden =
+      conn(:get, "/reports")
+      |> assign(:attesto_claims, %{"scope" => "openid"})
+      |> RequireScopes.call(RequireScopes.init(scopes: ["read:reports"], send_error: transport))
+
+    assert forbidden.status == 403
+    assert forbidden.halted
+
+    unauthenticated =
+      conn(:get, "/reports")
+      |> RequireScopes.call(RequireScopes.init(scopes: ["openid"], send_error: transport))
+
+    assert unauthenticated.status == 401
+    assert unauthenticated.halted
+  end
+
   test "scope refusals do not emit authentication denials" do
     config = audit_config(fn _ -> flunk("403 must not emit auth_denied") end)
 

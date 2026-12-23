@@ -168,7 +168,10 @@ defmodule AttestoPhoenix.Config do
       even when the effective scope is empty. Consent sees the narrowed scope
       and the authorization code is bound to it. Return `:invalid_target` to
       refuse resources outside the principal's ceiling. This policy does not
-      replace token-endpoint `:authorize_scope` checks.
+      replace token-endpoint `:authorize_scope` checks. It also applies to the
+      device grant, on the verification page and again at approval, with the
+      map from `:authenticate_device_user`; and to CIBA, before the request is
+      stored, with `%{subject: sub}` from `:authenticate_ciba_user`.
     * `:on_event` - `(%AttestoPhoenix.Event{} -> any)`. Audit/telemetry hook.
       No-op by default; the library never stores events itself.
     * `:render_end_session_error` - `(conn, %AttestoPhoenix.OAuthError{} -> conn)`.
@@ -198,7 +201,8 @@ defmodule AttestoPhoenix.Config do
     * `:send_error` - `(conn, status, body_map -> conn)`. Optional transport
       hook used by `AttestoPhoenix.OAuthError` to serialize OAuth/OIDC errors
       into the host's API envelope while preserving the RFC status, challenge,
-      and cache-control semantics.
+      and cache-control semantics. The library halts the connection the hook
+      returns; a hook that returns anything other than a `Plug.Conn` raises.
     * `:no_store` - `(conn -> conn)`. Optional transport hook used by
       `AttestoPhoenix.OAuthError` to apply no-store headers.
     * `:www_authenticate` - `(conn, challenge_string -> conn)`. Optional

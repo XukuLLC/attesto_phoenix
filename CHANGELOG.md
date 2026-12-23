@@ -8,6 +8,35 @@ defaults in a minor release.
 
 ## [Unreleased]
 
+### Security
+
+- Halt every refusal that is rendered through a host `:send_error` hook.
+  The protected-resource plugs tell a refused request from an accepted one
+  by the halted connection, and only the built-in renderer halted it. A hook
+  that sent the response without calling `Plug.Conn.halt/1`, as the example
+  in the error-envelope guide did, let a request refused for a missing,
+  invalid or revoked token, an unresolved principal or a missing scope
+  continue to the controller action.
+- Apply `:authorize_subject_scope` to the device grant and CIBA. It ran only at
+  the authorization endpoint, so a signed-in user could approve a device request
+  for a scope or resource their ceiling excludes, as long as the client was
+  allowed to request it.
+
+### Behavior change
+
+- Previously, the connection returned by a `:send_error` hook was passed on
+  unchanged. Now the library halts it at every call site
+  (`AttestoPhoenix.OAuthError`, the protected-resource plugs, UserInfo and
+  the credential endpoint), and raises `ArgumentError` when the hook returns
+  something other than a `Plug.Conn`. A hook that already halts is
+  unaffected.
+- Previously, `:authorize_subject_scope` was called only at the authorization
+  endpoint. Now, when configured, it is also called on the device verification
+  page and at device approval, with the map from `:authenticate_device_user`,
+  and at the CIBA endpoint, with only `%{subject: sub}`. The device page shows
+  the narrowed scope, or `:invalid` when the policy refuses. The CIBA endpoint
+  answers a refusal with `invalid_scope` or `invalid_target`.
+
 ## [5.5.1] - 2026-12-22
 
 ### Security

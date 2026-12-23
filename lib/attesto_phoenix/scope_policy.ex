@@ -50,6 +50,11 @@ defmodule AttestoPhoenix.ScopePolicy do
   empty effective scope. Refuse resources outside the principal's ceiling
   with `{:error, :invalid_target}`. Resources arrive validated and deduplicated,
   so `resource=R&resource=R` is `[R]`.
+
+  Also runs for the device grant, with the subject map from
+  `:authenticate_device_user`, and for CIBA before the user has authenticated,
+  with only `%{subject: sub}`. A policy that reads other subject keys must
+  handle their absence.
   """
   @callback authorize_subject_scope(term(), map(), [String.t()], [String.t()]) ::
               {:ok, [String.t()]} | {:error, :invalid_scope | :invalid_target}

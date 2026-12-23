@@ -129,6 +129,11 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationControllerTest do
     Application.put_env(:attesto_phoenix, @config_key, Keyword.put(config, :device_authorization, device_opts))
   end
 
+  defp put_config(overrides) do
+    config = Application.fetch_env!(:attesto_phoenix, @config_key)
+    Application.put_env(:attesto_phoenix, @config_key, Keyword.merge(config, overrides))
+  end
+
   defp set_authenticated_subject(subject) do
     config = Application.fetch_env!(:attesto_phoenix, @config_key)
 
@@ -219,6 +224,76 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationControllerTest do
 
     assert {:error, :authorization_pending} =
              DeviceCode.redeem(Store, device_code, %{client_id: "cli-1"}, interval: 0)
+  end
+
+  describe "with :authorize_subject_scope" do
+    setup do
+      parent = self()
+
+      put_config(
+        load_client: fn
+          "cli-1" -> {:ok, %{id: "cli-1"}}
+          _ -> {:error, :not_found}
+        end,
+        authorize_subject_scope: fn client, subject, scope, resources ->
+          send(parent, {:ceiling, client, subject, scope, resources})
+
+          if "https://admin.example" in resources,
+            do: {:error, :invalid_target},
+            else: {:ok, scope -- ["admin"]}
+        end,
+        render_device_verification: fn conn, view ->
+          scope = view.pending && view.pending.scope
+          Phoenix.Controller.json(conn, %{stage: view.stage, scope: scope})
+        end
+      )
+    end
+
+    defp issue_device(attrs) do
+      {:ok, issued} = DeviceCode.issue(Store, Map.merge(%{client_id: "cli-1", scope: ["read", "admin"]}, attrs))
+      issued
+    end
+
+    test "the prompt shows, and approval grants, only what the user may grant" do
+      issued = issue_device(%{resource: ["https://api.example"]})
+
+      assert %{"stage" => "prompt", "scope" => ["read"]} = body(call(:get, %{"user_code" => issued.user_code}))
+
+      assert_received {:ceiling, %{id: "cli-1"}, %{subject: "user-1"}, ["read", "admin"], ["https://api.example"]}
+
+      assert %{"stage" => "approved"} =
+               body(call(:post, %{"user_code" => issued.user_code, "decision" => "approve"}))
+
+      assert {:ok, %{scope: ["read"]}} =
+               DeviceCode.redeem(Store, issued.device_code, %{client_id: "cli-1"}, interval: 0)
+    end
+
+    test "a scope the host's subject map supplies cannot exceed the ceiling" do
+      set_authenticated_subject(%{subject: "user-1", scope: ["admin"]})
+      issued = issue_device(%{})
+
+      assert %{"stage" => "approved"} =
+               body(call(:post, %{"user_code" => issued.user_code, "decision" => "approve"}))
+
+      assert {:ok, %{scope: []}} =
+               DeviceCode.redeem(Store, issued.device_code, %{client_id: "cli-1"}, interval: 0)
+    end
+
+    test "a refused resource or an unknown client is neither shown nor approved" do
+      for attrs <- [%{resource: ["https://admin.example"]}, %{client_id: "gone"}] do
+        issued = issue_device(attrs)
+
+        assert %{"stage" => "invalid"} = body(call(:get, %{"user_code" => issued.user_code}))
+
+        assert %{"stage" => "invalid"} =
+                 body(call(:post, %{"user_code" => issued.user_code, "decision" => "approve"}))
+
+        client_id = Map.get(attrs, :client_id, "cli-1")
+
+        assert {:error, :authorization_pending} =
+                 DeviceCode.redeem(Store, issued.device_code, %{client_id: client_id}, interval: 0)
+      end
+    end
   end
 
   test "approval accepts a space-delimited narrowed host scope" do
