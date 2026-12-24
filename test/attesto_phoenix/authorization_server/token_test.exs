@@ -1229,10 +1229,11 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
              ]
     end
 
-    test "token-endpoint scope narrowing drops scope-derived credential ids at code redemption while preserving explicit authorization_details" do
+    test "token-endpoint scope narrowing drops credential ids whose scope the policy refuses and keeps an explicit id without a scope" do
       supported = %{
         "ScopeDerived" => %{"format" => "dc+sd-jwt", "scope" => "cred", "vct" => "https://issuer.example/vct/scope"},
-        "Explicit" => %{"format" => "dc+sd-jwt", "scope" => "cred", "vct" => "https://issuer.example/vct/explicit"}
+        "Explicit" => %{"format" => "dc+sd-jwt", "scope" => "cred", "vct" => "https://issuer.example/vct/explicit"},
+        "Unscoped" => %{"format" => "dc+sd-jwt", "vct" => "https://issuer.example/vct/unscoped"}
       }
 
       drop_policy = fn _client, requested -> {:ok, requested -- ["cred"]} end
@@ -1271,14 +1272,15 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
       refute claim!(response.access_token, "credential_configuration_ids")
       refute Map.has_key?(response, :authorization_details)
 
-      # Mixed scope-derived + explicit authorization_details: dropping `cred` removes only the scope-derived id.
+      # Mixed scope-derived + explicit authorization_details: the client may not have `cred`,
+      # so both ids behind that scope go, whichever way they were requested.
       mixed_store =
         start_code_store_with_claims(
           "oc_user-1",
           ["openid", "cred"],
           %{
-            "credential_configuration_ids" => ["ScopeDerived", "Explicit"],
-            "attesto_phoenix.credential_authorization_details_ids" => ["Explicit"]
+            "credential_configuration_ids" => ["ScopeDerived", "Explicit", "Unscoped"],
+            "attesto_phoenix.credential_authorization_details_ids" => ["Explicit", "Unscoped"]
           },
           []
         )
@@ -1302,13 +1304,13 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
 
       assert {:ok, mixed_response, _events} = Token.issue(mixed_config, mixed_req)
       assert mixed_response.scope == "openid"
-      assert claim!(mixed_response.access_token, "credential_configuration_ids") == ["Explicit"]
+      assert claim!(mixed_response.access_token, "credential_configuration_ids") == ["Unscoped"]
 
       assert mixed_response.authorization_details == [
                %{
                  "type" => "openid_credential",
-                 "credential_configuration_id" => "Explicit",
-                 "credential_identifiers" => ["Explicit"]
+                 "credential_configuration_id" => "Unscoped",
+                 "credential_identifiers" => ["Unscoped"]
                }
              ]
     end

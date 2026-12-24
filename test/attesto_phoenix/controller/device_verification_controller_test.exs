@@ -110,9 +110,10 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationControllerTest do
     @moduledoc false
   end
 
-  defp call(method, params) do
+  defp call(method, params, headers \\ [{"origin", "https://issuer.example"}]) do
     method
     |> conn("/oauth/device_verification", params)
+    |> then(&Enum.reduce(headers, &1, fn {name, value}, conn -> put_req_header(conn, name, value) end))
     |> put_private(:attesto_phoenix_config, Config.new(Application.fetch_env!(:attesto_phoenix, @config_key)))
     |> Controller.verify(params)
   end
@@ -157,6 +158,7 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationControllerTest do
 
     conn(method, "/oauth/device_verification" <> suffix, body)
     |> put_req_header("content-type", "application/x-www-form-urlencoded")
+    |> put_req_header("origin", "https://issuer.example")
     |> Plug.Parsers.call(
       Plug.Parsers.init(
         parsers: [:urlencoded],
@@ -192,6 +194,33 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationControllerTest do
       assert_received :device_authenticated
       refute_received {:event, :authorization_failed}
     end
+  end
+
+  test "a decision from another origin is refused before the login callback", %{user_code: uc} do
+    test_pid = self()
+
+    put_config(
+      authenticate_device_user: fn _conn ->
+        send(test_pid, :device_authenticated)
+        {:ok, %{subject: "user-1"}}
+      end
+    )
+
+    for headers <- [
+          [],
+          [{"origin", "null"}],
+          [{"origin", "https://attacker.example"}],
+          [{"origin", "https://issuer.example"}, {"sec-fetch-site", "cross-site"}]
+        ],
+        decision <- ["approve", "deny"] do
+      conn = call(:post, %{"user_code" => uc, "decision" => decision}, headers)
+      assert conn.status == 403
+      assert body(conn)["error"] == "invalid_request"
+    end
+
+    refute_received :device_authenticated
+    assert {:ok, %{status: :pending}} = DeviceCode.lookup(Store, uc)
+    assert call(:get, %{"user_code" => uc}, []).status == 200
   end
 
   test "GET with a user_code shows the confirm prompt (no approval)", %{user_code: uc, device_code: dc} do

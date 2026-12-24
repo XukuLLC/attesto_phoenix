@@ -4922,6 +4922,74 @@ defmodule AttestoPhoenix.Controller.AuthorizeControllerTest do
              ]
     end
 
+    @scoped_configurations %{
+      "Degree" => %{format: "dc+sd-jwt", scope: "degree"},
+      "OfferOnly" => %{format: "dc+sd-jwt"}
+    }
+
+    defp details_params(id, extra \\ %{}) do
+      details = authorization_details_json([%{"type" => "openid_credential", "credential_configuration_id" => id}])
+      valid_params(Map.put(extra, "authorization_details", details))
+    end
+
+    test "a credential the client's scope policy refuses cannot be named in authorization_details" do
+      test_pid = self()
+
+      put_config(
+        credential_configurations_supported: @scoped_configurations,
+        authorize_scope: fn _client, scope -> {:ok, scope -- ["degree"]} end,
+        consent: fn _conn, _request, subject ->
+          send(test_pid, :consent)
+          {:consented, subject}
+        end
+      )
+
+      query = location_query(call(details_params("Degree")))
+      assert query["error"] == "invalid_authorization_details"
+      refute query["code"]
+      refute_received :consent
+
+      # No scope to ask the policy about: consent decides.
+      assert location_query(call(details_params("OfferOnly")))["code"]
+      assert_received :consent
+    end
+
+    test "a credential the principal's ceiling refuses cannot be named in authorization_details" do
+      put_config(
+        credential_configurations_supported: @scoped_configurations,
+        consent: fn _conn, _request, subject -> {:consented, subject} end,
+        authorize_scope: fn _client, scope -> {:ok, scope} end,
+        authorize_subject_scope: fn _client, _subject, scope, _resources ->
+          if "degree" in scope, do: {:error, :invalid_scope}, else: {:ok, scope}
+        end
+      )
+
+      assert location_query(call(details_params("Degree")))["error"] == "invalid_authorization_details"
+
+      put_config(authorize_subject_scope: fn _client, _subject, scope, _resources -> {:ok, scope} end)
+      assert location_query(call(details_params("Degree")))["code"]
+    end
+
+    test "credential authorization_details never use implicit consent" do
+      put_config(
+        credential_configurations_supported: @scoped_configurations,
+        consent: nil,
+        client_public?: fn _client -> false end
+      )
+
+      assert location_query(call(valid_params()))["code"]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert location_query(call(details_params("OfferOnly")))["error"] == "server_error"
+        end)
+
+      assert log =~ ":consent callback"
+
+      assert location_query(call(details_params("OfferOnly", %{"prompt" => "none"})))["error"] ==
+               "consent_required"
+    end
+
     test "direct, signed request object, and PAR requests grant the same credential entitlement" do
       details = [
         %{

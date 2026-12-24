@@ -72,6 +72,48 @@ defmodule AttestoPhoenix.AuthorizationServer.ScopeAuthorization do
   defp narrow_subject_scope(_other, _scope), do: {:error, :invalid_scope}
 
   @doc """
+  Whether the client's scope policy would grant a credential configuration that
+  the request named in `authorization_details` (OpenID4VCI 1.0 §5.1.1).
+
+  Such an entitlement does not come from the granted scope, so the policy is
+  asked for the configuration's own `scope`. The built-in catalog policy grants
+  every client the same scopes and is not consulted. A configuration without a
+  `scope` has nothing to ask a scope policy; the resource owner's consent, which
+  is always required for these requests, decides it.
+  """
+  @spec credential_permitted_for_client?(Config.t(), term(), String.t(), [String.t()]) :: boolean()
+  def credential_permitted_for_client?(%Config{} = config, client, configuration_id, resources) do
+    case Config.host_scope_policy?(config) && credential_scope(config, configuration_id) do
+      scope when is_binary(scope) -> granted?(authorize(config, client, [scope], resources), scope)
+      _nothing_to_ask -> true
+    end
+  end
+
+  @doc """
+  Whether the authenticated principal's `:authorize_subject_scope` policy would
+  grant a credential configuration named in `authorization_details`.
+  """
+  @spec credential_permitted_for_subject?(Config.t(), term(), map(), String.t(), [String.t()]) :: boolean()
+  def credential_permitted_for_subject?(%Config{} = config, client, subject, configuration_id, resources) do
+    case credential_scope(config, configuration_id) do
+      nil -> true
+      scope -> granted?(authorize_subject(config, client, subject, [scope], resources), scope)
+    end
+  end
+
+  defp granted?({:ok, granted}, scope), do: scope in granted
+  defp granted?({:error, _reason}, _scope), do: false
+
+  defp credential_scope(config, configuration_id) do
+    configuration = Map.get(Config.credential_configurations_supported(config) || %{}, configuration_id, %{})
+
+    case Map.get(configuration, :scope) || Map.get(configuration, "scope") do
+      scope when is_binary(scope) and scope != "" -> scope
+      _none -> nil
+    end
+  end
+
+  @doc """
   Decide the scope to grant `client` for `requested` scope values and the
   resolved `resources`.
 

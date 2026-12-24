@@ -43,7 +43,11 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationController do
   enforces CSRF protection (`protect_from_forgery`) and a same-site session —
   otherwise a logged-in victim's browser can be made to POST an attacker's
   `user_code` and approve the attacker's device (a confused-deputy / device
-  login CSRF). The controller additionally requires HTTPS (a credential-bearing
+  login CSRF). As a second line of defence the controller answers HTTP 403 to a
+  POST whose `Origin` is missing, `null` or not the configured issuer's origin
+  (`AttestoPhoenix.Interaction.same_origin_request?/1`), so serve the page from
+  that origin and without `Referrer-Policy: no-referrer`, which makes browsers
+  send `Origin: null`. The controller additionally requires HTTPS (a credential-bearing
   authorization action must not cross a plain-HTTP hop).
   """
 
@@ -52,7 +56,7 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationController do
   alias Attesto.DeviceCode
   alias Attesto.Scope
   alias AttestoPhoenix.AuthorizationServer.ScopeAuthorization
-  alias AttestoPhoenix.{Callback, ClientIdMetadata, Config}
+  alias AttestoPhoenix.{Callback, ClientIdMetadata, Config, Interaction}
 
   @spec verify(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def verify(conn, params) do
@@ -65,6 +69,7 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationController do
              config,
              {:error, 400, %{error: "invalid_request", error_description: "TLS required"}}
            ),
+         :ok <- require_same_origin(conn),
          {:ok, store} <- require_store(config),
          {:ok, conn, subject} <- authenticate(conn, config) do
       handle(conn, config, store, subject, params)
@@ -332,6 +337,16 @@ defmodule AttestoPhoenix.Controller.DeviceVerificationController do
       do: :ok,
       else: {:error, 404, %{error: "not_found"}}
   end
+
+  # A decision must come from a page on the issuer's origin. Checked before the
+  # host's login callback runs, so another site cannot drive it either.
+  defp require_same_origin(%{method: "POST"} = conn) do
+    if Interaction.same_origin_request?(conn),
+      do: :ok,
+      else: {:error, 403, %{error: "invalid_request", error_description: "cross-origin request refused"}}
+  end
+
+  defp require_same_origin(_conn), do: :ok
 
   defp require_store(config) do
     case Config.device_code_store(config) do
