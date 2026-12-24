@@ -171,7 +171,10 @@ defmodule AttestoPhoenix.Config do
       replace token-endpoint `:authorize_scope` checks. It also applies to the
       device grant, on the verification page and again at approval, with the
       map from `:authenticate_device_user`; and to CIBA, before the request is
-      stored, with `%{subject: sub}` from `:authenticate_ciba_user`.
+      stored, with `%{subject: sub}` from `:authenticate_ciba_user`. When a
+      request names a credential configuration in `authorization_details`, this
+      policy and a host `:authorize_scope` are also asked for that
+      configuration's own scope, one scope per call.
     * `:on_event` - `(%AttestoPhoenix.Event{} -> any)`. Audit/telemetry hook.
       No-op by default; the library never stores events itself.
     * `:render_end_session_error` - `(conn, %AttestoPhoenix.OAuthError{} -> conn)`.
@@ -4388,6 +4391,14 @@ defmodule AttestoPhoenix.Config do
       callback -> callback
     end
   end
+
+  @doc """
+  Whether the host supplies its own scope policy, as `:authorize_scope` or a
+  `:scope_policy` module, rather than using the built-in catalog policy.
+  """
+  @spec host_scope_policy?(t()) :: boolean()
+  def host_scope_policy?(%__MODULE__{} = config),
+    do: not is_nil(config.authorize_scope) or not is_nil(config.scope_policy)
 
   @doc """
   The scope-authorization callback and the arity to call it with.

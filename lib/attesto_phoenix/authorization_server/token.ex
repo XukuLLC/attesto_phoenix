@@ -773,7 +773,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   defp finish_authorization_code(request, code, grant, scope, audience, token_type, binding) do
     %{config: config} = request
-    credential_ids = code_credential_ids(config, grant, scope)
+    credential_ids = code_credential_ids(request, grant, scope)
 
     with {:ok, response} <-
            mint(
@@ -1625,12 +1625,12 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
              presented,
              requested,
              resource,
-             SenderConstraint.binding_jkt(binding)
+             binding
            ),
          {:ok, scope} <-
            authorize_scope(config, client, rotated.context.scope, refresh_resources(rotated.context)),
          :ok <- require_granted_scope_within_ceiling(scope, rotated.context.scope),
-         credential_claims = refresh_credential_claims(config, rotated.context, scope, requested_credentials),
+         credential_claims = refresh_credential_claims(request, rotated.context, scope, requested_credentials),
          requested_claims = refresh_requested_claims(rotated.context),
          {:ok, response} <-
            mint_refresh(
@@ -1778,7 +1778,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # the request's subset when it named one, else the full bound set.
   defp refresh_resources(context), do: context |> Map.get(:resource) |> List.wrap()
 
-  defp rotate_refresh(%Request{config: config} = request, presented, requested, resource, jkt) do
+  defp rotate_refresh(%Request{config: config} = request, presented, requested, resource, binding) do
     opts =
       [client_id: token_client_id(request), issuer: config.issuer]
       # RFC 6749 §6 / RFC 8707 §2.2: a present `scope` or `resource` selects a
@@ -1794,7 +1794,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
       # that proof JKT into Attesto.RefreshToken for an unbound confidential
       # token would make rotation reject the proof as unexpected and prevent a
       # legitimate key rotation.
-      |> put_optional_kw(:dpop_jkt, refresh_rotation_dpop_jkt(request, presented, jkt))
+      |> put_optional_kw(:dpop_jkt, refresh_rotation_dpop_jkt(request, SenderConstraint.binding_jkt(binding)))
+      |> put_optional_kw(:mtls_cert_thumbprint, refresh_certificate_thumbprint(request, binding))
       |> put_optional_kw(:attestation_jkt, refresh_attestation_jkt(request))
       |> Keyword.put(:rotation_grace_seconds, config.refresh_token_rotation_grace_seconds)
       # The configured TTL bounds inactivity; the core also caps successors
@@ -1852,8 +1853,9 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # refresh token is bound to the authenticated client_id rather than to one
   # DPoP proof key. Their token request proof is still verified and binds the
   # newly minted access token, allowing the client to rotate its proof key.
-  # An mTLS-bound or proof-free request issues no DPoP binding on the refresh
-  # token.
+  # RFC 8705 §4 likewise binds a public client's refresh token to the
+  # certificate its access token is bound to. A request with neither issues an
+  # unbound refresh token.
   # The plaintext token is added to the RFC 6749 §5.1 body; only its hash is
   # persisted (see `Attesto.RefreshToken`).
   # Pre-insert the refresh family for an approved device-code or CIBA grant
@@ -2222,10 +2224,11 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
     |> MapParams.put_optional(:acr, valid_acr(Map.get(grant.claims, "acr")))
     |> MapParams.put_optional(:auth_time, valid_auth_time(Map.get(grant.claims, "auth_time")))
     |> MapParams.put_optional(:dpop_jkt, refresh_context_dpop_jkt(request, grant, binding))
+    |> MapParams.put_optional(:mtls_cert_thumbprint, refresh_certificate_thumbprint(request, binding))
     |> MapParams.put_optional(:attestation_jkt, refresh_attestation_jkt(request))
     |> put_refresh_session_id(grant)
     |> put_refresh_requested_claims(grant)
-    |> put_refresh_credential_authorization(config, grant, scope)
+    |> put_refresh_credential_authorization(request, grant, scope)
     |> put_refresh_grant_provenance(config, grant_type, Map.get(grant, :family_id))
   end
 
@@ -2238,11 +2241,19 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   defp refresh_context_dpop_jkt(%Request{}, _grant, _binding), do: nil
 
-  defp refresh_rotation_dpop_jkt(%Request{client_auth_method: :none}, _presented, jkt), do: jkt
+  defp refresh_rotation_dpop_jkt(%Request{client_auth_method: :none}, jkt), do: jkt
 
   # Confidential refresh tokens are client-bound rather than proof-key-bound.
   # The proof was still verified above and is used to bind the new access token.
-  defp refresh_rotation_dpop_jkt(%Request{}, _presented, _jkt), do: nil
+  defp refresh_rotation_dpop_jkt(%Request{}, _jkt), do: nil
+
+  # RFC 8705 §4: a public client's refresh token is bound to the certificate its
+  # access token is bound to. A confidential client's is bound to the
+  # authenticated client, so it may replace its certificate.
+  defp refresh_certificate_thumbprint(%Request{client_auth_method: :none}, binding),
+    do: SenderConstraint.binding_cert_thumbprint(binding)
+
+  defp refresh_certificate_thumbprint(%Request{}, _binding), do: nil
 
   # Draft attestation client authentication §10.3 binds refresh families to the
   # attested Client Instance Key, independently of the optional DPoP proof key.
@@ -3191,21 +3202,21 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # Scope and RAR permissions are independent (OID4VCI §5.1.2); a removed scope
   # must remove its credential without erasing an explicitly authorized RAR ID.
   # The reserved origin fields stay in grant storage, never in access tokens.
-  defp put_refresh_credential_authorization(context, config, grant, scope) do
-    case resolve_grant_credential_authorization(config, grant, scope) do
+  defp put_refresh_credential_authorization(context, request, grant, scope) do
+    case resolve_grant_credential_authorization(request, grant, scope) do
       :none -> context
       {:ok, _effective, claims} -> Map.update(context, :claims, claims, &Map.merge(&1, claims))
     end
   end
 
-  defp code_credential_ids(config, grant, scope) do
-    case resolve_grant_credential_authorization(config, grant, scope) do
+  defp code_credential_ids(request, grant, scope) do
+    case resolve_grant_credential_authorization(request, grant, scope) do
       {:ok, [_ | _] = effective, _claims} -> effective
       _ -> nil
     end
   end
 
-  defp resolve_grant_credential_authorization(config, grant, scope) do
+  defp resolve_grant_credential_authorization(%Request{config: config} = request, grant, scope) do
     supported = Config.credential_configurations_supported(config) || %{}
     grant_claims = Callback.map_value(grant, :claims)
     ids = supported_grant_credential_ids(grant_claims, supported)
@@ -3223,7 +3234,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
       }
 
       # Preserve only rights still authorized by token-endpoint scope policy.
-      effective = refresh_credential_ids(config, %{claims: claims}, scope)
+      effective = refresh_credential_ids(request, %{claims: claims, resource: grant.resource}, scope)
       {:ok, effective, Map.put(claims, "credential_configuration_ids", effective)}
     end
   end
@@ -3255,7 +3266,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
     end
   end
 
-  defp refresh_credential_ids(config, context, scope) do
+  # An explicit `authorization_details` permission does not follow the token's
+  # scope, but the client must still be allowed the credential's own scope: a
+  # policy change since authorization applies here as it does to scope.
+  defp refresh_credential_ids(%Request{config: config, client: client}, context, scope) do
     claims = Map.get(context, :claims, %{})
     supported = Config.credential_configurations_supported(config) || %{}
     ids = valid_credential_ids(Map.get(claims, "credential_configuration_ids"))
@@ -3265,13 +3279,15 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
     Enum.filter(ids, fn id ->
       Map.has_key?(supported, id) and
-        (id in explicit or (is_binary(bindings[id]) and bindings[id] in scope))
+        ((is_binary(bindings[id]) and bindings[id] in scope) or
+           (id in explicit and
+              ScopeAuthorization.credential_permitted_for_client?(config, client, id, refresh_resources(context))))
     end)
   end
 
-  defp refresh_credential_claims(config, context, scope, requested) do
+  defp refresh_credential_claims(request, context, scope, requested) do
     if Map.has_key?(Map.get(context, :claims, %{}), "credential_configuration_ids") do
-      ids = refresh_credential_ids(config, context, scope)
+      ids = refresh_credential_ids(request, context, scope)
       ids = if is_nil(requested), do: ids, else: Enum.filter(ids, &(&1 in requested))
       %{"credential_configuration_ids" => ids}
     else
@@ -3318,10 +3334,10 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   defp validate_refresh_credential_request(_request, _presented, _scope, nil), do: :ok
 
-  defp validate_refresh_credential_request(%Request{config: config} = request, presented, requested_scope, requested) do
+  defp validate_refresh_credential_request(%Request{} = request, presented, requested_scope, requested) do
     with {:ok, %{data: context}} <- presented_refresh_record(request, presented),
          scope = if(requested_scope == [], do: context.scope, else: requested_scope),
-         permitted = refresh_credential_ids(config, context, scope),
+         permitted = refresh_credential_ids(request, context, scope),
          true <- Enum.all?(requested, &(&1 in permitted)) do
       :ok
     else
@@ -3750,6 +3766,18 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
     do:
       error(@error_invalid_grant, "the client attestation key does not match the key this refresh token is bound to",
         reason: :refresh_token_attestation_mismatch
+      )
+
+  defp refresh_grant_error(:mtls_certificate_required),
+    do:
+      error(@error_invalid_grant, "a client certificate is required for this refresh token",
+        reason: :refresh_token_certificate_required
+      )
+
+  defp refresh_grant_error(:mtls_certificate_mismatch),
+    do:
+      error(@error_invalid_grant, "the client certificate does not match the one this refresh token is bound to",
+        reason: :refresh_token_certificate_mismatch
       )
 
   defp refresh_grant_error(:invalid_scope), do: grant_error(:invalid_scope, :refresh_token_scope_exceeded)

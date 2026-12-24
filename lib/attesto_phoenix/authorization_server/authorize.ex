@@ -109,6 +109,41 @@ defmodule AttestoPhoenix.AuthorizationServer.Authorize do
   end
 
   @doc """
+  Check the credential configurations named in `authorization_details` against
+  the client's and the authenticated principal's scope policies.
+
+  A configuration whose scope the request was already granted needs no further
+  check.
+  """
+  @spec authorize_credential_details(Config.t(), term(), map(), AuthorizationRequest.t()) ::
+          :ok | {:error, :invalid_authorization_details}
+  def authorize_credential_details(config, client, subject, request) do
+    from_scope =
+      config
+      |> Config.credential_configurations_supported()
+      |> Kernel.||(%{})
+      |> credential_configuration_ids_from_scope(request.scope)
+
+    %{authorization_details_ids: named} = credential_configuration_ids(config, request)
+
+    permitted? = fn id ->
+      ScopeAuthorization.credential_permitted_for_client?(config, client, id, request.resource) and
+        ScopeAuthorization.credential_permitted_for_subject?(config, client, subject, id, request.resource)
+    end
+
+    if Enum.all?(named -- from_scope, permitted?),
+      do: :ok,
+      else: {:error, :invalid_authorization_details}
+  end
+
+  @doc """
+  Whether the request asks for credentials through `authorization_details`.
+  """
+  @spec credential_details?(AuthorizationRequest.t()) :: boolean()
+  def credential_details?(%AuthorizationRequest{authorization_details: details}),
+    do: Enum.any?(details, &openid_credential_entry?/1)
+
+  @doc """
   Verify the authentication event's `auth_time` against `max_age` (OIDC Core §3.1.2.1).
   """
   @spec check_authentication_age(AuthorizationRequest.t(), map(), map() | nil, boolean(), integer()) ::

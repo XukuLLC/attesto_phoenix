@@ -384,7 +384,7 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
     case with :ok <- check_authentication_age(conn, request, subject, prompt_none?),
               do: check_prompt_login(conn, request, subject) do
       {:ok, conn} ->
-        case Authorize.authorize_subject_scope(config, client, subject, request) do
+        case authorize_subject(config, client, subject, request) do
           {:ok, request} ->
             conn = stash_credential_configuration_ids(conn, Authorize.credential_configuration_ids(config, request))
             run_consent(conn, config, client, request, subject, prompt_none?, dpop_jkt)
@@ -398,7 +398,14 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
     end
   end
 
+  defp authorize_subject(config, client, subject, request) do
+    with {:ok, request} <- Authorize.authorize_subject_scope(config, client, subject, request),
+         :ok <- Authorize.authorize_credential_details(config, client, subject, request),
+         do: {:ok, request}
+  end
+
   defp subject_scope_error_reason(:invalid_target), do: :resource_not_allowed
+  defp subject_scope_error_reason(:invalid_authorization_details), do: :invalid_authorization_details
   defp subject_scope_error_reason(_reason), do: :invalid_scope
 
   # OIDC Core §3.1.2.1: when the request carries `max_age`, the authentication
@@ -503,7 +510,12 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
       {:error, reason} when reason in @host_failures ->
         emit_host_failure(conn, config, request, reason)
 
-      reason when reason in [:consent_prompt_unavailable, :missing_public_client_consent] ->
+      reason
+      when reason in [
+             :consent_prompt_unavailable,
+             :missing_public_client_consent,
+             :missing_credential_consent
+           ] ->
         run_without_consent_callback(conn, config, request, reason, prompt_none?)
 
       _other ->
@@ -535,6 +547,15 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
     else
       Logger.error("public-client authorization requires an explicit :consent callback")
       emit_error(conn, config, request, @error_server_error, true, :missing_public_client_consent)
+    end
+  end
+
+  defp run_without_consent_callback(conn, config, request, :missing_credential_consent, prompt_none?) do
+    if prompt_none? do
+      emit_error(conn, config, request, @error_consent_required, true, :missing_credential_consent)
+    else
+      Logger.error("credential authorization_details require an explicit :consent callback")
+      emit_error(conn, config, request, @error_server_error, true, :missing_credential_consent)
     end
   end
 
@@ -752,12 +773,16 @@ defmodule AttestoPhoenix.Controller.AuthorizeController do
   # explicitly asks for a consent prompt (OIDC Core §3.1.2.1 `prompt=consent`).
   # Public clients require an explicit decision on every request: their
   # client_id does not authenticate the calling app, so remembered or automatic
-  # approval is vulnerable to client impersonation (RFC 8252 §8.6).
+  # approval is vulnerable to client impersonation (RFC 8252 §8.6). So does a
+  # request naming credentials in `authorization_details`: that entitlement is
+  # separate from scope, so the host's trust in the client's scope does not
+  # cover it.
   defp consent(conn, config, client, request, subject) do
     case Config.consent_fun(config) do
       nil ->
         cond do
           RequestPolicy.client_public?(config, client) -> :missing_public_client_consent
+          Authorize.credential_details?(request) -> :missing_credential_consent
           @prompt_consent in request.prompt -> :consent_prompt_unavailable
           true -> {:consented, subject}
         end

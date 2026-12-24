@@ -6,6 +6,55 @@ functions and behaviour contracts remain compatible within 6.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [6.1.0] - 2026-12-24
+
+### Security
+
+- Credential configurations named in `authorization_details` are subject to the
+  host's scope policies. They were checked only for existence, so a client could
+  obtain a token for a credential whose scope the policy refuses it.
+- A request naming credentials in `authorization_details` never uses implicit
+  consent. A confidential client on a host without a `:consent` callback could
+  obtain a credential entitlement for a signed-in user with no approval.
+- A public client's refresh token is bound to the client certificate when its
+  access token is (RFC 8705 §4). Previously a stolen refresh token could be
+  redeemed with a different certificate or none.
+- The device verification page refuses a POST that does not come from the
+  issuer's origin, before the host's login callback runs. CSRF protection in the
+  host's pipeline is still required.
+
+### Behavior change
+
+- Previously, any supported credential configuration in `authorization_details`
+  was granted. Now `:authorize_scope` (when the host supplies one) and
+  `:authorize_subject_scope` are called with that configuration's `scope`, and a
+  refusal is an `invalid_authorization_details` redirect. The token endpoint
+  asks `:authorize_scope` again and leaves out a configuration it refuses.
+  Configurations without a `scope` are decided by `:consent`.
+- Previously, a confidential client's request with credential
+  `authorization_details` succeeded without a `:consent` callback. Now it is
+  `server_error` with a logged configuration error, or `consent_required` under
+  `prompt=none`.
+- Previously, a public client could refresh a certificate-bound grant without
+  the certificate. Now that is `invalid_grant`. Refresh tokens issued before the
+  upgrade are not bound and keep working until they expire. During a rolling
+  deploy, nodes on the old version accept a bound token without the check.
+- Previously, `POST /oauth/device_verification` relied only on the host's CSRF
+  protection. Now a request whose `Origin` is missing, `null` or not the
+  configured issuer's origin is answered with HTTP 403. Serve the page from the
+  issuer's origin and without `Referrer-Policy: no-referrer`. Tests that post to
+  this route must send an `Origin` header.
+
+### Changed
+
+- Requires `attesto >= 2.42.0 and < 3.0.0`. No migration is required.
+
+### Added
+
+- Telemetry reasons `:missing_credential_consent`,
+  `:refresh_token_certificate_required` and
+  `:refresh_token_certificate_mismatch`.
+
 ## [6.0.1] - 2026-12-23
 
 ### Fixed

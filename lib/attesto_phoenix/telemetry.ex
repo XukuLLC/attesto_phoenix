@@ -230,6 +230,8 @@ defmodule AttestoPhoenix.Telemetry do
                        :refresh_token_attestation_required,
                        :refresh_token_attestation_unexpected,
                        :refresh_token_attestation_mismatch,
+                       :refresh_token_certificate_required,
+                       :refresh_token_certificate_mismatch,
                        :refresh_token_scope_exceeded,
                        :refresh_token_resource_not_allowed,
                        :refresh_token_principal_denied,
@@ -334,6 +336,7 @@ defmodule AttestoPhoenix.Telemetry do
                                :authenticate_callback_invalid,
                                :consent_callback_invalid,
                                :missing_public_client_consent,
+                               :missing_credential_consent,
                                :private_context_invalid,
                                :code_issuance_failed,
                                :unknown_error

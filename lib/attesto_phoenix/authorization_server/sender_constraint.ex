@@ -299,6 +299,11 @@ defmodule AttestoPhoenix.AuthorizationServer.SenderConstraint do
   def binding_jkt({:dpop, jkt}), do: jkt
   def binding_jkt(_binding), do: nil
 
+  @doc "The certificate thumbprint (`x5t#S256`) of an mTLS binding, else `nil`."
+  @spec binding_cert_thumbprint(binding()) :: String.t() | nil
+  def binding_cert_thumbprint({:mtls, thumbprint}), do: thumbprint
+  def binding_cert_thumbprint(_binding), do: nil
+
   @doc """
   Whether the client requires DPoP-bound token issuance (RFC 9449).
 

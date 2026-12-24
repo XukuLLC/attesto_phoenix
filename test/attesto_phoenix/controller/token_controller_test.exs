@@ -1644,6 +1644,83 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
       assert body(conn)["error_description"] =~ "certificate"
     end
 
+    test "a public client's refresh token is bound to its certificate" do
+      {first, refresh_token} = issue_certificate_bound_refresh("public-1", %{})
+      {:ok, thumbprint} = Attesto.MTLS.compute_thumbprint(first)
+
+      refresh = fn token ->
+        post_token(%{"grant_type" => "refresh_token", "client_id" => "public-1", "refresh_token" => token})
+      end
+
+      for {der, reason} <- [{nil, "required"}, {self_signed_cert_der(), "does not match"}] do
+        put_config(cert_der: fn _conn -> der end)
+        refused = refresh.(refresh_token)
+        assert refused.status == 400
+        assert body(refused)["error"] == "invalid_grant"
+        assert body(refused)["error_description"] =~ reason
+      end
+
+      assert {:ok, %{consumed: false}} = Attesto.RefreshStore.ETS.get(Attesto.Secret.hash(refresh_token))
+
+      put_config(cert_der: fn _conn -> first end)
+      rotated = refresh.(refresh_token)
+      assert rotated.status == 200
+      assert peek_claims(body(rotated)["access_token"])["cnf"]["x5t#S256"] == thumbprint
+      refute body(rotated)["access_token"] |> peek_claims() |> inspect() =~ "urn:attesto:refresh-token"
+
+      put_config(cert_der: fn _conn -> self_signed_cert_der() end)
+      assert body(refresh.(body(rotated)["refresh_token"]))["error"] == "invalid_grant"
+    end
+
+    test "a confidential client may replace its certificate between refreshes" do
+      {_first, refresh_token} =
+        issue_certificate_bound_refresh("confidential-1", %{"client_secret" => "s3cr3t"})
+
+      second = self_signed_cert_der()
+      {:ok, thumbprint} = Attesto.MTLS.compute_thumbprint(second)
+      put_config(cert_der: fn _conn -> second end)
+
+      rotated =
+        post_token(%{
+          "grant_type" => "refresh_token",
+          "client_id" => "confidential-1",
+          "client_secret" => "s3cr3t",
+          "refresh_token" => refresh_token
+        })
+
+      assert rotated.status == 200
+      assert peek_claims(body(rotated)["access_token"])["cnf"]["x5t#S256"] == thumbprint
+    end
+
+    defp issue_certificate_bound_refresh(client_id, credentials) do
+      enable_minting()
+      start_refresh_store()
+      code_store = start_code_store("oc_sub-1", ["openid", "offline_access"], client_id: client_id)
+      der = self_signed_cert_der()
+
+      put_config(
+        code_store: code_store,
+        refresh_store: Attesto.RefreshStore.ETS,
+        mtls_enabled: true,
+        cert_der: fn _conn -> der end,
+        trusted_proxies: [:loopback]
+      )
+
+      initial =
+        post_token(
+          Map.merge(credentials, %{
+            "grant_type" => "authorization_code",
+            "client_id" => client_id,
+            "code" => Process.get(:auth_code),
+            "code_verifier" => @code_verifier,
+            "redirect_uri" => @redirect_uri
+          })
+        )
+
+      assert initial.status == 200
+      {der, body(initial)["refresh_token"]}
+    end
+
     test "AS-wide DPoP plus a per-client mTLS requirement returns a bounded OAuth error" do
       enable_minting()
       {proof, _jkt} = dpop_proof_and_jkt([])

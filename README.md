@@ -184,7 +184,7 @@ def deps do
 end
 ```
 
-Requires `attesto >= 2.41.0 and < 3.0.0`.
+Requires `attesto >= 2.42.0 and < 3.0.0`.
 
 For `prompt=login`, the authentication callback must return `auth_time` at or
 later than `auth_opts.parked_at` on an interaction resume. Fresh requests allow
@@ -717,7 +717,8 @@ that refreshes without DPoP, that is only its public `client_id`: anyone who
 copied the previous refresh token can redeem it within the window, gets the
 same successor as the legitimate client, and does not trigger family
 revocation until a presentation after the window. Public clients that send
-DPoP proofs get key-bound refresh tokens instead. Where public clients refresh
+DPoP proofs get key-bound refresh tokens instead, and those using
+certificate-bound tokens get refresh tokens bound to the certificate. Where public clients refresh
 without DPoP and that exposure matters, use `0` or a shorter window. The installer writes an idempotent runtime entry with this
 production fail-fast behavior and an explicitly development/test-only fallback.
 
@@ -1760,6 +1761,17 @@ attesto_routes(
   **authorization_code** flow issues credentials when the request carries
   `openid_credential` `authorization_details`.
 
+A request that names a credential configuration in `authorization_details` is
+checked against your scope policies for that configuration's own `scope`: a
+host `:authorize_scope` (or `:scope_policy`) and `:authorize_subject_scope` are
+each called with that single scope, and a refusal is answered with
+`invalid_authorization_details`. The client's policy is asked again at the token
+endpoint. A configuration without a `scope`, such as one meant only for
+issuer-initiated offers, has no policy to ask, so your `:consent` callback
+decides: read `request.authorization_details` there and deny what the client may
+not have. These requests always require a `:consent` callback, for confidential
+clients too.
+
 Refresh retains the credential permissions granted by the issuer. Scope-based
 permissions follow the scope of each refreshed access token; explicit
 `authorization_details` permissions remain separate. A refresh request can
@@ -2398,6 +2410,7 @@ destination that must not receive those values.
 - `max_age was requested but the host returned an unusable authentication`
 - `prompt=login was requested but the host returned an unusable authentication`
 - `public-client authorization requires an explicit :consent callback`
+- `credential authorization_details require an explicit :consent callback`
 - `refresh token issuance failed`
 - `refresh token issuance returned an invalid result`
 - `refresh token rotation temporarily unavailable; retry the request`
