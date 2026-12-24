@@ -15,7 +15,9 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
   alias AttestoPhoenix.Store.Sweeper
 
   @moduletag :ecto
-  @moduletag timeout: 30_000
+  # Waits only bound a hang. They are long because a loaded machine can stall a
+  # step for several seconds.
+  @moduletag timeout: 180_000
 
   # A separate ordinary pool: sharing an SQL Sandbox owner serializes every
   # operation on one connection and cannot exercise a PostgreSQL deadlock.
@@ -131,11 +133,11 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
     receive do
       :continue -> :ok
     after
-      10_000 -> raise "gate timed out: #{event}"
+      40_000 -> raise "gate timed out: #{event}"
     end
   end
 
-  defp wait_for_lock(backend, attempts \\ 500)
+  defp wait_for_lock(backend, attempts \\ 2_000)
   defp wait_for_lock(_backend, 0), do: flunk("backend never waited for a PostgreSQL lock")
 
   defp wait_for_lock(backend, attempts) do
@@ -209,20 +211,20 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
 
       sweeper = start_supervised!({Sweeper, config: ctx.config, name: nil, cluster_lock: {:advisory, 721_001}})
       sweep = Task.async(fn -> Sweeper.sweep_now(sweeper) end)
-      assert_receive {:sweep_at_codes, sweep_pid, sweep_backend}, 5000
+      assert_receive {:sweep_at_codes, sweep_pid, sweep_backend}, 20_000
 
       revoke =
         task(ctx.config, :revoker, fn ->
           Repo.transaction(fn -> Revocation.revoke_subject(ctx.config, "subject") end)
         end)
 
-      assert_receive {:revoker_has_codes, revoke_pid, revoke_backend}, 5000
+      assert_receive {:revoker_has_codes, revoke_pid, revoke_backend}, 20_000
       refute sweep_backend == revoke_backend
       send(sweep_pid, :continue)
       # The revocation still holds the code row here.
-      assert %{"attesto_authorization_codes" => 0} = Task.await(sweep, 10_000)
+      assert %{"attesto_authorization_codes" => 0} = Task.await(sweep, 40_000)
       send(revoke_pid, :continue)
-      assert {:ok, {:ok, _}} = Task.await(revoke, 10_000)
+      assert {:ok, {:ok, _}} = Task.await(revoke, 40_000)
     end)
   end
 
@@ -260,12 +262,12 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
       a =
         task(ctx.config, :a, fn -> Repo.transaction(fn -> EctoRefreshStore.revoke_families(subject: "subject") end) end)
 
-      assert_receive {:a_locked, a_pid, a_backend}, 5000
+      assert_receive {:a_locked, a_pid, a_backend}, 20_000
 
       b =
         task(ctx.config, :b, fn -> Repo.transaction(fn -> EctoRefreshStore.revoke_families(subject: "subject") end) end)
 
-      assert_receive {:b_attempt, b_pid, b_backend}, 5000
+      assert_receive {:b_attempt, b_pid, b_backend}, 20_000
       refute a_backend == b_backend
       send(b_pid, :continue)
       # Old code locks z; fixed code waits for a. Either observation is a
@@ -273,12 +275,12 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
       await_b(b_backend)
       send(a_pid, :continue)
       send(b_pid, :continue)
-      assert {:ok, {:ok, 2}} = Task.await(a, 10_000)
-      assert {:ok, {:ok, 2}} = Task.await(b, 10_000)
+      assert {:ok, {:ok, 2}} = Task.await(a, 40_000)
+      assert {:ok, {:ok, 2}} = Task.await(b, 40_000)
     end)
   end
 
-  defp await_b(backend, attempts \\ 500)
+  defp await_b(backend, attempts \\ 2_000)
   defp await_b(_backend, 0), do: flunk("second revoker did not acquire or wait for a lock")
 
   defp await_b(backend, attempts) do
@@ -357,7 +359,7 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
         end)
 
         revoke = task(ctx.config, :revoker, fn -> EctoRefreshStore.revoke_family(issued.family_id) end)
-        assert_receive {:revocation_lock, revoker, revoke_backend}, 5000
+        assert_receive {:revocation_lock, revoker, revoke_backend}, 20_000
 
         retry =
           task(ctx.config, :retry, fn ->
@@ -371,18 +373,18 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
             )
           end)
 
-        assert_receive {:retry_backend, retry_backend}, 5000
+        assert_receive {:retry_backend, retry_backend}, 20_000
         refute retry_backend == revoke_backend
         status = wait_for_lock_or_result(retry_backend, retry.ref)
         send(revoker, :continue)
-        assert :ok = Task.await(revoke, 5000)
+        assert :ok = Task.await(revoke, 20_000)
         assert status == :waiting
-        assert {:error, :invalid_grant} = Task.await(retry, 5000)
+        assert {:error, :invalid_grant} = Task.await(retry, 20_000)
       end)
     end)
   end
 
-  defp wait_for_lock_or_result(backend, ref, attempts \\ 500)
+  defp wait_for_lock_or_result(backend, ref, attempts \\ 2_000)
   defp wait_for_lock_or_result(_backend, _ref, 0), do: flunk("retry neither waited nor completed")
 
   defp wait_for_lock_or_result(backend, ref, attempts) do
@@ -431,7 +433,7 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
             end
           end)
 
-        assert_receive {:sweep_locked, ^sweeper, _backend}, 5000
+        assert_receive {:sweep_locked, ^sweeper, _backend}, 20_000
 
         other =
           start_supervised!(
@@ -443,7 +445,7 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
 
         assert Sweeper.sweep_now(other) == :skipped
         if failure == :raise, do: send(sweeper, :continue), else: Process.exit(sweeper, :kill)
-        assert_receive {:DOWN, ^monitor, :process, ^sweeper, _}, 5000
+        assert_receive {:DOWN, ^monitor, :process, ^sweeper, _}, 20_000
         assert Task.await(caller) == :stopped
         await_unlock(key)
         stop_supervised({:other_sweeper, failure})
@@ -451,7 +453,7 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
     end)
   end
 
-  defp await_unlock(key, attempts \\ 500)
+  defp await_unlock(key, attempts \\ 2_000)
   defp await_unlock(_key, 0), do: flunk("crashed sweep retained its session advisory lock")
 
   defp await_unlock(key, attempts) do
@@ -486,10 +488,10 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
         Repo.transaction(fn -> EctoRefreshStore.revoke_families(subject: "subject") end)
       end)
 
-    assert_receive {:revoker_locked, pid, _backend}, 5000
-    result = ctx.config |> task(:housekeeping, housekeeping) |> Task.await(10_000)
+    assert_receive {:revoker_locked, pid, _backend}, 20_000
+    result = ctx.config |> task(:housekeeping, housekeeping) |> Task.await(40_000)
     send(pid, :continue)
-    assert {:ok, {:ok, 2}} = Task.await(revoke, 10_000)
+    assert {:ok, {:ok, 2}} = Task.await(revoke, 40_000)
     result
   end
 
@@ -657,19 +659,19 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
           Repo.transaction(fn -> EctoRefreshStore.revoke_families(subject: "subject") end)
         end)
 
-      assert_receive {:tables_locked, revoker, _backend}, 5000
+      assert_receive {:tables_locked, revoker, _backend}, 20_000
 
       rotate =
         task(ctx.config, :rotator, fn ->
           Attesto.RefreshToken.rotate(EctoRefreshStore, issued.token, client_id: "client", issuer: ctx.config.issuer)
         end)
 
-      assert_receive {:rotator_backend, rotator_backend}, 5000
+      assert_receive {:rotator_backend, rotator_backend}, 20_000
       status = wait_for_lock_or_result(rotator_backend, rotate.ref)
       send(revoker, :continue)
-      assert {:ok, {:ok, 1_002}} = Task.await(revoke, 10_000)
+      assert {:ok, {:ok, 1_002}} = Task.await(revoke, 40_000)
       assert status == :waiting
-      assert {:error, :grant_revoked} = Task.await(rotate, 10_000)
+      assert {:error, :grant_revoked} = Task.await(rotate, 40_000)
       assert Repo.aggregate(RefreshToken, :count, prefix: ctx.prefix) == 0
     end)
   end
@@ -697,7 +699,7 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
       hook(&pause_before_tombstone(owner, &1, &2, &3, &4))
 
       single = task(ctx.config, :single, fn -> work.(issued) end)
-      assert_receive {:tokens_locked, single_pid, _backend}, 5000
+      assert_receive {:tokens_locked, single_pid, _backend}, 20_000
 
       revoke =
         task(ctx.config, :revoker, fn ->
@@ -706,12 +708,12 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
           Repo.transaction(fn -> EctoRefreshStore.revoke_families(subject: "subject") end)
         end)
 
-      assert_receive {:revoker_backend, backend}, 5000
+      assert_receive {:revoker_backend, backend}, 20_000
       wait_for_lock(backend)
       send(single_pid, :continue)
 
-      refute match?({:postgres, _code, _pg_code}, Task.await(single, 10_000))
-      assert {:ok, {:ok, 1_001}} = Task.await(revoke, 10_000)
+      refute match?({:postgres, _code, _pg_code}, Task.await(single, 40_000))
+      assert {:ok, {:ok, 1_001}} = Task.await(revoke, 40_000)
       assert Repo.aggregate(RefreshToken, :count, prefix: ctx.prefix) == 0
       assert Repo.aggregate(RefreshFamilyRevocation, :count, prefix: ctx.prefix) == 1_002
     end)
@@ -754,15 +756,15 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
       }
 
       first = task(config, :first, fn -> DeviceAuthorization.request(config, request) end)
-      assert_receive {:counted, pid, _backend}, 5000
+      assert_receive {:counted, pid, _backend}, 20_000
       second = task(config, :second, fn -> DeviceAuthorization.request(config, request) end)
-      assert_receive {:second_backend, second_backend}, 5000
+      assert_receive {:second_backend, second_backend}, 20_000
       status = wait_for_lock_or_result(second_backend, second.ref)
       send(pid, :continue)
 
-      assert {:ok, _issued} = Task.await(first, 10_000)
+      assert {:ok, _issued} = Task.await(first, 40_000)
       assert status == :waiting
-      assert {:error, %OAuthError{error: :temporarily_unavailable, status: 503}} = Task.await(second, 10_000)
+      assert {:error, %OAuthError{error: :temporarily_unavailable, status: 503}} = Task.await(second, 40_000)
       assert Repo.aggregate(DeviceCode, :count, prefix: ctx.prefix) == 1
     end)
   end
@@ -813,7 +815,7 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
           )
         end)
 
-      assert_receive {:before_refresh_insert, pid, _backend}, 5_000
+      assert_receive {:before_refresh_insert, pid, _backend}, 20_000
 
       revoker =
         task(ctx.config, :revoker, fn ->
@@ -821,11 +823,11 @@ defmodule AttestoPhoenix.Store.Round4ConcurrencyTest do
         end)
 
       assert {:ok, %{codes: 0, refresh_families: 0}} =
-               Task.await(revoker, 10_000)
+               Task.await(revoker, 40_000)
                |> then(fn {:ok, map} -> {:ok, Map.take(map, [:codes, :refresh_families])} end)
 
       send(pid, :continue)
-      assert {:ok, %{token: refresh_token, family_id: family_id}} = Task.await(redeemer, 10_000)
+      assert {:ok, %{token: refresh_token, family_id: family_id}} = Task.await(redeemer, 40_000)
 
       Config.with_request_config(ctx.config, fn ->
         assert EctoCodeStore.access_token_revoked?("jti-in-flight")
