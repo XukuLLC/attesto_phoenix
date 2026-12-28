@@ -6,6 +6,58 @@ functions and behaviour contracts remain compatible within 6.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [Unreleased]
+
+### Security
+
+- Revoking a refresh family after authorization-code reuse now also revokes
+  the access tokens minted from it at refresh or by token exchange. Before, it
+  revoked only the access token minted at redemption, so an attacker who
+  redeemed a stolen code and PKCE verifier first, then refreshed, kept a
+  working access token until it expired (OAuth 2.0 Security BCP §4.13; RFC 6749
+  §4.1.2). `AttestoPhoenix.Store.EctoCodeStore` links those tokens in the new
+  `attesto_access_token_links` table, and the sweeper keeps a redeemed code row
+  while a token linked to its family is unexpired.
+- Identity chaining refuses a certificate-bound subject token with
+  `invalid_request`. Before, it issued an ID-JAG without any binding, because
+  an ID-JAG can carry a DPoP key (`cnf.jkt`) but not a certificate.
+- A JWT-bearer (ID-JAG) issuer's `:allowed_algs` is enforced as given. Before,
+  an empty list, a bare string or another malformed value silently widened to
+  every algorithm in `Attesto.SigningAlg.allowed/0`. A static issuer entry with
+  an empty, unknown or malformed list now fails at boot, and a malformed value
+  returned by `:resolve_trusted_issuer` refuses the assertion.
+- The token endpoint no longer copies a request's unsupported `grant_type`
+  into its denial when the value contains characters outside the RFC 6749 §5.2
+  `error_description` set. Before, a line break in `grant_type` forged lines in
+  the debug-level denial log and was returned unescaped in the response.
+
+### Behavior change
+
+- Before, the OID4VCI credential endpoint accepted a jwt proof in any
+  algorithm of core's default set (PS256, ES256, EdDSA, Ed25519), whatever the
+  credential configuration advertised. After, a configuration that sets
+  `proof_types_supported.jwt.proof_signing_alg_values_supported` accepts
+  exactly those algorithms; one without it keeps the default.
+- Before, the OID4VP verifier accepted key-binding JWTs in any algorithm of
+  `Attesto.SigningAlg.allowed/0` while advertising `kb-jwt_alg_values: ["ES256"]`,
+  and with `:verifier_accepted_algs` unset accepted PS256, EdDSA and Ed25519
+  issuer signatures while advertising ES256. After, it accepts what it
+  advertises: ES256 key-binding JWTs, and issuer signatures in
+  `:verifier_accepted_algs`, or ES256 when that is unset. Status list tokens
+  follow the same issuer list.
+
+### Upgrading
+
+- Existing PostgreSQL databases need the migration generator's
+  `--upgrade 6.2` milestone before rolling nodes to this release. It only
+  creates `attesto_access_token_links` and its indexes; no writer stop is
+  required, and earlier releases ignore the table. A node started before the
+  migration gets SQL errors at refresh, token exchange and the revocation
+  check. Tokens minted by an old node during the roll are not linked.
+- Requires `attesto >= 2.43.0 and < 3.0.0` for the optional
+  `Attesto.CodeStore` link callbacks and `Attesto.VpToken`'s
+  `:key_binding_algs`.
+
 ## [6.1.0] - 2026-12-24
 
 ### Security

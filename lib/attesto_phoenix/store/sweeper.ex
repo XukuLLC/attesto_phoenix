@@ -3,7 +3,7 @@ defmodule AttestoPhoenix.Store.Sweeper do
   Periodic housekeeping `GenServer` that deletes expired rows from the
   Ecto-backed authorization-code, refresh-token, device-code, CIBA-request,
   logout-session, DPoP-nonce, DPoP-replay, pushed-authorization-request,
-  client-id-metadata-cache, and consent-grant tables.
+  client-id-metadata-cache, consent-grant, and access-token-link tables.
 
   Each of these tables carries an `expires_at` column whose semantics are fixed
   by the relevant RFC:
@@ -32,6 +32,8 @@ defmodule AttestoPhoenix.Store.Sweeper do
     * CIBA authentication requests - OpenID Connect CIBA Core 1.0 §7.3 (an
       `auth_req_id` past its `expires_at` yields `expired_token` and can mint
       nothing; `redeem/4` already re-checks expiry on read).
+    * access-token links - a link is needed only while its access token is
+      valid; past the token's `expires_at` the token is refused anyway.
 
   ## Correctness vs. housekeeping
 
@@ -74,8 +76,9 @@ defmodule AttestoPhoenix.Store.Sweeper do
   The remaining work is TTL housekeeping: it issues one delete per swept table
   using `expires_at < $now`. Authorization-code cleanup additionally keeps a
   row while its non-empty access-token link has a future
-  `access_token_expires_at`, while finalization is reserved, or while its
-  refresh family has an unexpired member.
+  `access_token_expires_at`, while finalization is reserved, while its
+  refresh family has an unexpired member, or while an access token linked to
+  its family in `attesto_access_token_links` is unexpired.
 
   A sweep never waits for a row lock. It skips a row that another transaction
   has locked and handles it on a later sweep, so it cannot deadlock with a
@@ -186,6 +189,7 @@ defmodule AttestoPhoenix.Store.Sweeper do
   @pushed_authorization_requests "attesto_pushed_authorization_requests"
   @client_id_metadata "attesto_client_id_metadata"
   @consent_grants "attesto_consent_grants"
+  @access_token_links "attesto_access_token_links"
 
   @doc """
   Starts the sweeper.
@@ -475,7 +479,8 @@ defmodule AttestoPhoenix.Store.Sweeper do
       @pushed_authorization_requests =>
         delete_expired(repo, expired_query(@pushed_authorization_requests, now), :request_uri, prefix),
       @client_id_metadata => delete_expired(repo, expired_query(@client_id_metadata, now), :url, prefix),
-      @consent_grants => delete_expired(repo, expired_query(@consent_grants, now), :token, prefix)
+      @consent_grants => delete_expired(repo, expired_query(@consent_grants, now), :token, prefix),
+      @access_token_links => delete_expired(repo, expired_query(@access_token_links, now), :jti, prefix)
     }
   end
 
@@ -515,6 +520,7 @@ defmodule AttestoPhoenix.Store.Sweeper do
     from(r in @authorization_codes,
       as: :authorization_code,
       where: ^expired,
+      where: ^linked_tokens_expired(now),
       where:
         r.consumed_success != true or is_nil(r.family_id) or r.family_id == "" or
           not exists(
@@ -535,10 +541,27 @@ defmodule AttestoPhoenix.Store.Sweeper do
     expired = authorization_code_expired(now)
 
     from(r in @authorization_codes,
+      as: :authorization_code,
       where: ^expired,
+      where: ^linked_tokens_expired(now),
       where:
         r.consumed_success != true or is_nil(r.family_id) or r.family_id == "" or
           (not is_nil(r.replay_retain_until) and r.replay_retain_until <= ^now)
+    )
+  end
+
+  # A redeemed code's row is what marks its family's linked access tokens
+  # revoked after code reuse, so it stays while any of them is unexpired.
+  defp linked_tokens_expired(now) do
+    dynamic(
+      [authorization_code: r],
+      r.consumed_success != true or is_nil(r.family_id) or r.family_id == "" or
+        not exists(
+          from(l in @access_token_links,
+            where: l.family_id == parent_as(:authorization_code).family_id and l.expires_at > ^now,
+            select: 1
+          )
+        )
     )
   end
 
@@ -558,6 +581,8 @@ defmodule AttestoPhoenix.Store.Sweeper do
   defp expired_query(@client_id_metadata, now), do: from(r in @client_id_metadata, where: r.expires_at < ^now)
 
   defp expired_query(@consent_grants, now), do: from(r in @consent_grants, where: r.expires_at < ^now)
+
+  defp expired_query(@access_token_links, now), do: from(r in @access_token_links, where: r.expires_at < ^now)
 
   # Parent expiry is authoritative. A consumed parent cannot recover after its
   # own expiry, even when a successor retry deadline is later.

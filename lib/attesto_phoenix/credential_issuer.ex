@@ -94,7 +94,7 @@ defmodule AttestoPhoenix.CredentialIssuer do
          :ok <- check_response_encryption(config, parsed.response_encryption, encrypted_request?),
          {:ok, credential_configuration_id} <- selector(parsed.selector),
          :ok <- entitled?(claims, parsed.selector, credential_configuration_id),
-         {:ok, holder_jwks} <- verify_proofs(config, claims, parsed.proofs),
+         {:ok, holder_jwks} <- verify_proofs(config, claims, parsed.proofs, credential_configuration_id),
          {:ok, credentials} <-
            build_credentials(config, claims["sub"], credential_configuration_id, holder_jwks) do
       {:ok, CredentialResponse.build(credentials), parsed.response_encryption}
@@ -432,12 +432,15 @@ defmodule AttestoPhoenix.CredentialIssuer do
 
   defp entitled?(_claims, _selector, _id), do: {:error, :not_entitled}
 
-  defp verify_proofs(_config, _claims, []), do: {:error, :invalid_proof, "A credential proof is required."}
+  defp verify_proofs(_config, _claims, [], _configuration_id),
+    do: {:error, :invalid_proof, "A credential proof is required."}
 
-  defp verify_proofs(config, claims, proofs) do
+  defp verify_proofs(config, claims, proofs, configuration_id) do
+    algs = advertised_proof_algs(config, configuration_id)
+
     proofs
     |> Enum.reduce_while({:ok, [], []}, fn proof, {:ok, jwks, nonces} ->
-      case verify_proof(config, claims, proof) do
+      case verify_proof(config, claims, proof, algs) do
         {:ok, holder_jwk, nonce} -> {:cont, {:ok, [holder_jwk | jwks], [nonce | nonces]}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -504,12 +507,12 @@ defmodule AttestoPhoenix.CredentialIssuer do
     _kind, _reason -> raise RuntimeError, @nonce_consume_failure
   end
 
-  defp verify_proof(config, claims, {"jwt", jwt}) do
+  defp verify_proof(config, claims, {"jwt", jwt}, algs) do
     with {:ok, payload} <- peek_proof_payload(jwt),
          {:ok, nonce} <- proof_nonce(payload),
          :ok <- check_nonce(config, nonce),
          {:ok, %{jwk: holder_jwk}} <-
-           CredentialProof.verify_jwt(jwt, proof_opts(config, claims, nonce)) do
+           CredentialProof.verify_jwt(jwt, proof_opts(config, claims, nonce, algs)) do
       {:ok, holder_jwk, nonce}
     else
       {:error, :invalid_nonce} -> {:error, :invalid_nonce}
@@ -517,7 +520,22 @@ defmodule AttestoPhoenix.CredentialIssuer do
     end
   end
 
-  defp verify_proof(_config, _claims, _proof), do: {:error, :invalid_proof}
+  defp verify_proof(_config, _claims, _proof, _algs), do: {:error, :invalid_proof}
+
+  # The configuration's advertised `proof_signing_alg_values_supported` for the
+  # jwt proof type is the accepted list (OID4VCI 1.0 §12.2.4). Without one,
+  # core's default applies.
+  defp advertised_proof_algs(config, configuration_id) do
+    with %{} = configurations <- Config.credential_configurations_supported(config),
+         %{} = configuration <- Map.get(configurations, configuration_id),
+         %{} = proof_types <- configuration_value(configuration, :proof_types_supported),
+         %{} = jwt <- Map.get(proof_types, "jwt") || Map.get(proof_types, :jwt),
+         algs when is_list(algs) <- configuration_value(jwt, :proof_signing_alg_values_supported) do
+      algs
+    else
+      _ -> nil
+    end
+  end
 
   defp peek_proof_payload(jwt) do
     case JWS.peek_json(jwt, :payload, max_compact_bytes: @max_proof_bytes) do
@@ -563,10 +581,11 @@ defmodule AttestoPhoenix.CredentialIssuer do
     _kind, _reason -> raise RuntimeError, @nonce_validity_failure
   end
 
-  defp proof_opts(config, claims, nonce) do
+  defp proof_opts(config, claims, nonce, algs) do
     [issuer: config.issuer, nonce: nonce]
     |> maybe_put_client_id(claims)
     |> maybe_put_key_attestation(config)
+    |> then(&if(is_list(algs), do: Keyword.put(&1, :accepted_algs, algs), else: &1))
   end
 
   # When the host configures trusted key-attestation keys, verify a

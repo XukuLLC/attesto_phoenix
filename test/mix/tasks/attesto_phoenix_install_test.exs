@@ -1253,7 +1253,7 @@ defmodule Mix.Tasks.AttestoPhoenix.InstallTest do
       assert notice
 
       positions =
-        Enum.map(~w(3.0 3.1 3.4 3.6 3.7 4.2 4.5 4.19), fn version ->
+        Enum.map(~w(3.0 3.1 3.4 3.6 3.7 4.2 4.5 4.19 6.2), fn version ->
           command =
             "gen.migration --upgrade #{version} --repo Test.Repo --schema-prefix tenant_auth"
 

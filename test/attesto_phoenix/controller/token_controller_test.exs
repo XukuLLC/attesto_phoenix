@@ -336,6 +336,23 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
       assert log =~ "token endpoint denied"
       assert log =~ "invalid_client"
     end
+
+    test "echoes an unsupported grant_type only within the error_description charset" do
+      log =
+        capture_log([level: :debug], fn ->
+          conn = post_token(%{"grant_type" => "x\n12:00:00.000 [error] forged line", "client_id" => "public-1"})
+
+          assert body(conn) == %{
+                   "error" => "unsupported_grant_type",
+                   "error_description" => "unsupported grant_type"
+                 }
+        end)
+
+      refute log =~ "forged line"
+
+      conn = post_token(%{"grant_type" => "urn:example:unknown", "client_id" => "public-1"})
+      assert body(conn)["error_description"] == "unsupported grant_type: urn:example:unknown"
+    end
   end
 
   if Code.ensure_loaded?(Attesto.RefreshStore.ETS) and function_exported?(Attesto.RefreshStore.ETS, :rotate, 4) do
@@ -3434,6 +3451,35 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
 
       assert :error = EctoRefreshStore.get(Attesto.Secret.hash(first_body["refresh_token"]))
       assert EctoCodeStore.access_token_revoked?(jti)
+    end
+
+    @tag :ecto
+    test "Ecto replay containment also revokes access tokens minted by refresh" do
+      enable_minting()
+
+      code_store =
+        start_ecto_code_store("oc_sub-1", ["read", "offline_access"], family_id: "fam-provenance")
+
+      put_config(refresh_store: EctoRefreshStore, sweep_interval_ms: 1_000, code_store: code_store)
+
+      first = post_auth_code()
+      assert first.status == 200
+      first_jti = peek_claims(body(first)["access_token"])["jti"]
+
+      refreshed =
+        post_token(%{
+          "grant_type" => "refresh_token",
+          "client_id" => "public-1",
+          "refresh_token" => body(first)["refresh_token"]
+        })
+
+      assert refreshed.status == 200
+      refreshed_jti = peek_claims(body(refreshed)["access_token"])["jti"]
+      refute EctoCodeStore.access_token_revoked?(refreshed_jti)
+
+      assert post_auth_code().status == 400
+      assert EctoCodeStore.access_token_revoked?(first_jti)
+      assert EctoCodeStore.access_token_revoked?(refreshed_jti)
     end
 
     @tag :ecto

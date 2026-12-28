@@ -1333,4 +1333,21 @@ defmodule AttestoPhoenix.AuthorizationServer.JwtBearerTest do
     @impl true
     def revoke_family(_family_id), do: :ok
   end
+
+  describe "issuer algorithm lists" do
+    test "a static issuer with an empty, unknown or malformed allowed_algs fails at boot" do
+      for algs <- [[], ["HS256"], "RS256"] do
+        assert_raise ArgumentError, ~r/:allowed_algs must be a non-empty list/, fn ->
+          config(jwt_bearer: [issuers: %{@idp => [jwks: idp_jwks(), allowed_algs: algs]}])
+        end
+      end
+    end
+
+    test "an empty allowed_algs from the issuer resolver refuses every assertion" do
+      resolver = fn @idp, _tenant, _client -> {:ok, [jwks: idp_jwks(), allowed_algs: []], nil} end
+      config = config(jwt_bearer: [issuers: %{}, resolve_trusted_issuer: resolver])
+
+      assert {:error, %OAuthError{error: :invalid_grant}, _events} = issue(config, %{"assertion" => assertion()})
+    end
+  end
 end

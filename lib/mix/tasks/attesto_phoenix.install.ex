@@ -38,10 +38,11 @@ defmodule Mix.Tasks.AttestoPhoenix.Install.Docs do
         tables the bundled stores read, including the durable refresh-family
         revocation tombstones. Existing installations generate each migration
         milestone they have not already applied: `--upgrade 3.0`, `3.1`,
-        `3.4`, `3.6`, `3.7`, `4.2`, `4.5`, and `4.19`, in that order. Keep
-        writers stopped for the milestones through 4.5. The 4.19 migration
-        only adds a nullable column; apply it before rolling nodes, with no
-        writer stop required (see the consumer migration guide).
+        `3.4`, `3.6`, `3.7`, `4.2`, `4.5`, `4.19`, and `6.2`, in that order.
+        Keep writers stopped for the milestones through 4.5. The 4.19
+        migration only adds a nullable column and the 6.2 migration only adds
+        a table; apply each before rolling nodes, with no writer stop required
+        (see the consumer migration guide).
         Existing canonical objects are validated before adoption; custom
         layouts need a reviewed migration.
 
@@ -129,7 +130,7 @@ if Code.ensure_loaded?(Igniter) do
     @default_oauth_path_prefix "/oauth"
     @config_pipeline :attesto_phoenix_config
     @refresh_successor_secret_bytes 32
-    @upgrade_migration_versions ~w(3.0 3.1 3.4 3.6 3.7 4.2 4.5 4.19)
+    @upgrade_migration_versions ~w(3.0 3.1 3.4 3.6 3.7 4.2 4.5 4.19 6.2)
 
     # The recommended production behaviours and the callbacks each scaffolded
     # module implements. Each tuple is `{submodule, behaviour, [{function,
@@ -2169,8 +2170,12 @@ if Code.ensure_loaded?(Igniter) do
            column to `attesto_authorization_codes`. Apply it before rolling
            nodes to 4.19.0 or later; it does not require writers to stop. A host
            upgrading without it gets SQL errors from the code store because
-           its statements name the new column. Follow the rolling-deploy
-           steps in guides/consumer_migration.md.
+           its statements name the new column. The 6.2 file only creates the
+           `attesto_access_token_links` table, which links access tokens minted
+           at refresh or by token exchange to their refresh family. Apply it
+           before rolling nodes to 6.2.0 or later; without it, refresh, token
+           exchange and the revocation check get SQL errors. Follow the
+           rolling-deploy steps in guides/consumer_migration.md.
            Existing canonical objects are validated before adoption. Stop and
            investigate if any migration rejects the database layout.
 

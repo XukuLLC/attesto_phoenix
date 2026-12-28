@@ -25,7 +25,7 @@ defmodule AttestoPhoenix.MixProject do
   @version "6.1.0"
   @url "https://github.com/XukuLLC/attesto_phoenix"
   @maintainers ["Neil Berkman"]
-  @attesto_requirement ">= 2.42.0 and < 3.0.0"
+  @attesto_requirement ">= 2.43.0 and < 3.0.0"
   @hex_package_tasks ["hex.build", "hex.publish"]
 
   def project do

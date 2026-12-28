@@ -415,4 +415,54 @@ defmodule AttestoPhoenix.VerifierTest do
 
     jwt
   end
+
+  describe "presentation algorithms follow the client metadata" do
+    defp present(config, issuer_pem, issuer_jwk, holder_pem, holder_jwk, kb_alg) do
+      credential =
+        Attesto.SdJwtVc.issue([iss: @issuer, vct: "identity", pem: issuer_pem],
+          cnf: %{"jwk" => holder_jwk},
+          claims: %{"given_name" => "Alice"}
+        )
+
+      attrs = %{dcql_query: dcql_query(), expected_query_ids: [@query_id], issuer_trust: {:issuer_jwks, issuer_jwk}}
+      {:ok, %{id: id, nonce: nonce}} = Verifier.create_presentation_request(config, attrs)
+
+      binding =
+        Attesto.JWS.sign_compact(holder_pem, %{"alg" => kb_alg, "typ" => "kb+jwt"}, %{
+          "nonce" => nonce,
+          "aud" => @verifier_client_id,
+          "iat" => System.system_time(:second),
+          "sd_hash" => Attesto.JWS.encode64(:crypto.hash(:sha256, credential))
+        })
+
+      Verifier.complete_presentation_response(config, %{
+        "state" => id,
+        "vp_token" => %{@query_id => [credential <> binding]}
+      })
+    end
+
+    defp generated_keypair(type) do
+      jwk = JOSE.JWK.generate_key(type)
+      {jwk |> JOSE.JWK.to_pem() |> elem(1), jwk |> JOSE.JWK.to_public_map() |> elem(1)}
+    end
+
+    test "refuses a key-binding JWT outside kb-jwt_alg_values", ctx do
+      {issuer_pem, issuer_jwk} = keypair()
+      {holder_pem, holder_jwk} = keypair()
+      assert {:ok, _} = present(ctx.config, issuer_pem, issuer_jwk, holder_pem, holder_jwk, "ES256")
+
+      {p384_pem, p384_jwk} = generated_keypair({:ec, "P-384"})
+      assert {:error, _} = present(ctx.config, issuer_pem, issuer_jwk, p384_pem, p384_jwk, "ES384")
+    end
+
+    test "refuses an issuer signature outside sd-jwt_alg_values at the default configuration", ctx do
+      assert ctx.config.verifier_accepted_algs == nil
+      {holder_pem, holder_jwk} = keypair()
+      {ed25519_pem, ed25519_jwk} = generated_keypair({:okp, :Ed25519})
+      assert {:error, _} = present(ctx.config, ed25519_pem, ed25519_jwk, holder_pem, holder_jwk, "ES256")
+
+      {issuer_pem, issuer_jwk} = keypair()
+      assert {:ok, _} = present(ctx.config, issuer_pem, issuer_jwk, holder_pem, holder_jwk, "ES256")
+    end
+  end
 end
