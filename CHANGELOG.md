@@ -6,6 +6,18 @@ functions and behaviour contracts remain compatible within 6.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [6.2.1] - 2026-12-28
+
+### Fixed
+
+- A node started on 6.2 before the `--upgrade 6.2` migration was applied
+  booted normally, then failed with SQL errors at refresh, token exchange and
+  the revocation check. The packaged sweeper now checks for the
+  `attesto_access_token_links` table when it starts and refuses to start
+  without it, naming `mix attesto_phoenix.gen.migration --upgrade 6.2`. A
+  host that runs its own cleanup worker instead gets the same message from
+  `AttestoPhoenix.Store.EctoCodeStore` in place of the SQL error.
+
 ## [6.2.0] - 2026-12-28
 
 ### Security

@@ -161,6 +161,7 @@ defmodule AttestoPhoenix.Store.Sweeper do
   alias AttestoPhoenix.BackChannelLogout.Delivery, as: LogoutDelivery
   alias AttestoPhoenix.Config
   alias AttestoPhoenix.Store.Ecto, as: StoreEcto
+  alias AttestoPhoenix.Store.EctoCodeStore
   alias AttestoPhoenix.Store.EctoLogoutSessionStore
   alias AttestoPhoenix.Store.EctoRefreshStore
   alias AttestoPhoenix.Store.Sweeper.Lifecycle
@@ -274,6 +275,8 @@ defmodule AttestoPhoenix.Store.Sweeper do
     interval_ms = sweep_interval_ms!(config)
     target = {config.repo, Config.table_prefix(config)}
     validate_logout_retry_schema!(config, target)
+    {repo, prefix} = target
+    EctoCodeStore.validate_links_schema!(repo, prefix)
     schedule_sweep(interval_ms)
 
     state = %{

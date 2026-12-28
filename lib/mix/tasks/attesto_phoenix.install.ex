@@ -2173,8 +2173,8 @@ if Code.ensure_loaded?(Igniter) do
            its statements name the new column. The 6.2 file only creates the
            `attesto_access_token_links` table, which links access tokens minted
            at refresh or by token exchange to their refresh family. Apply it
-           before rolling nodes to 6.2.0 or later; without it, refresh, token
-           exchange and the revocation check get SQL errors. Follow the
+           before rolling nodes to 6.2.0 or later; without it, the packaged
+           sweeper refuses to start and names the migration to run. Follow the
            rolling-deploy steps in guides/consumer_migration.md.
            Existing canonical objects are validated before adoption. Stop and
            investigate if any migration rejects the database layout.
