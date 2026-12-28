@@ -6,10 +6,15 @@ functions and behaviour contracts remain compatible within 6.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
-## [Unreleased]
+## [6.2.0] - 2026-12-28
 
 ### Security
 
+- The optional Mint dependency now requires `>= 1.12.2` (was `>= 1.12.1`), and
+  the lock moves to 1.12.2. Mint 1.12.1 and earlier spent CPU on every HTTP/1
+  body fragment and HTTP/2 response when a server sent an unbounded
+  `content-length` value (EEF-CVE-2026-155482). The client ID metadata fetcher,
+  back-channel logout and CIBA ping delivery use it for outbound requests.
 - Revoking a refresh family after authorization-code reuse now also revokes
   the access tokens minted from it at refresh or by token exchange. Before, it
   revoked only the access token minted at redemption, so an attacker who
@@ -33,6 +38,11 @@ defaults in a minor release.
 
 ### Behavior change
 
+- Before, `AttestoPhoenix.Plug.RequireScopes` accepted a `:scope_hierarchy`
+  key written as a wildcard grant form (`*` or `<resource>.*`). With such a
+  key, Attesto's `grants_all?/3` and `grants?/3` gave different answers. After,
+  attesto 2.43.0 refuses those keys when the plug is initialized; grant the
+  implied scopes directly instead.
 - Before, the OID4VCI credential endpoint accepted a jwt proof in any
   algorithm of core's default set (PS256, ES256, EdDSA, Ed25519), whatever the
   credential configuration advertised. After, a configuration that sets
