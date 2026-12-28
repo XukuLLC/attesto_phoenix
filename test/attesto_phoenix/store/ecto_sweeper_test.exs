@@ -21,7 +21,8 @@ defmodule AttestoPhoenix.Store.EctoSweeperTest do
     "dpop_replays",
     "attesto_pushed_authorization_requests",
     "attesto_client_id_metadata",
-    "attesto_consent_grants"
+    "attesto_consent_grants",
+    "attesto_access_token_links"
   ]
 
   defmodule FakeKeystore do
@@ -456,5 +457,37 @@ defmodule AttestoPhoenix.Store.EctoSweeperTest do
       expires_at: expires_at,
       inserted_at: DateTime.add(expires_at, -60, :second)
     }
+  end
+
+  test "keeps a redeemed code row while a token linked to its family is unexpired, and sweeps expired links" do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+    expired = DateTime.add(now, -60, :second)
+
+    TestRepo.insert!(
+      authorization("linked-family", expired,
+        consumed_at: expired,
+        consumed_success: true,
+        family_id: "linked-family",
+        replay_retain_until: expired
+      )
+    )
+
+    TestRepo.insert_all("attesto_access_token_links", [
+      %{jti: "live-link", family_id: "linked-family", expires_at: DateTime.add(now, 300, :second), inserted_at: now},
+      %{jti: "old-link", family_id: "linked-family", expires_at: expired, inserted_at: expired}
+    ])
+
+    sweeper = start_sweeper()
+    result = Sweeper.sweep_now(sweeper)
+    assert result["attesto_access_token_links"] == 1
+    assert result["attesto_authorization_codes"] == 0
+    assert %Authorization{} = TestRepo.get_by(Authorization, code_hash: "linked-family")
+
+    TestRepo.query!("UPDATE attesto_access_token_links SET expires_at = $1 WHERE jti = 'live-link'", [expired])
+
+    result = Sweeper.sweep_now(sweeper)
+    assert result["attesto_access_token_links"] == 1
+    assert result["attesto_authorization_codes"] == 1
+    assert TestRepo.get_by(Authorization, code_hash: "linked-family") == nil
   end
 end

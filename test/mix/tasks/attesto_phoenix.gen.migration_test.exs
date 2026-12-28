@@ -236,6 +236,7 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.MigrationTest do
       assert source =~ ~s|create table(:attesto_pushed_authorization_requests|
       assert source =~ ~s|create table(:attesto_client_id_metadata|
       assert source =~ ~s|create table(:attesto_consent_grants|
+      assert source =~ ~s|create table(:attesto_access_token_links|
     end
 
     test "stores client- and request-supplied values without a 255-character limit", %{tmp_dir: tmp_dir} do
@@ -420,6 +421,7 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.MigrationTest do
               attesto_pushed_authorization_requests
               attesto_client_id_metadata
               attesto_consent_grants
+              attesto_access_token_links
             ) do
         assert source =~ ~s|drop table(:#{table}, prefix: prefix)|
       end
@@ -731,7 +733,7 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.MigrationTest do
       assert output =~ "mix attesto_phoenix.gen.migration [options]"
       assert output =~ "mix attesto_phoenix.gen.migration --upgrade MILESTONE [options]"
 
-      for milestone <- ~w(3.0 3.1 3.4 3.6 3.7 4.2 4.5 4.19) do
+      for milestone <- ~w(3.0 3.1 3.4 3.6 3.7 4.2 4.5 4.19 6.2) do
         assert output =~ milestone
       end
 

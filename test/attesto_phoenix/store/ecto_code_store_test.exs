@@ -379,4 +379,46 @@ defmodule AttestoPhoenix.Store.EctoCodeStoreTest do
                EctoCodeStore.read(Attesto.Secret.hash(code))
     end
   end
+
+  describe "family and derived access-token links" do
+    defp redeemed(hash, family, jti) do
+      :ok = EctoCodeStore.put(entry(hash))
+      :ok = EctoCodeStore.claim(hash)
+      {:ok, false} = EctoCodeStore.finish(hash, %{family_id: family, subject: "u_1", replay_retain_until: nil})
+      :ok = EctoCodeStore.record_access_token_for_code(hash, jti, @future_seconds)
+    end
+
+    test "revoking a family revokes the tokens linked to it" do
+      redeemed("link-a", "family-a", "redeemed-a")
+      :ok = EctoCodeStore.record_family_access_token("family-a", "refreshed-a", @future_seconds)
+      :ok = EctoCodeStore.record_family_access_token("family-other", "other-a", @future_seconds)
+      :ok = EctoCodeStore.record_derived_access_token("redeemed-a", "exchanged-a", @future_seconds)
+      :ok = EctoCodeStore.record_derived_access_token("refreshed-a", "exchanged-b", @future_seconds)
+      :ok = EctoCodeStore.record_derived_access_token("unlinked", "exchanged-c", @future_seconds)
+      refute EctoCodeStore.access_token_revoked?("refreshed-a")
+
+      :ok = EctoCodeStore.revoke_family_access_tokens("family-a")
+
+      for jti <- ~w(redeemed-a refreshed-a exchanged-a exchanged-b) do
+        assert EctoCodeStore.access_token_revoked?(jti), jti
+      end
+
+      refute EctoCodeStore.access_token_revoked?("other-a")
+      refute EctoCodeStore.access_token_revoked?("exchanged-c")
+    end
+
+    test "a token linked after its family was revoked is revoked" do
+      redeemed("link-b", "family-b", "redeemed-b")
+      :ok = EctoCodeStore.revoke_family_access_tokens("family-b")
+      :ok = EctoCodeStore.record_family_access_token("family-b", "late-b", @future_seconds)
+      assert EctoCodeStore.access_token_revoked?("late-b")
+    end
+
+    test "an expired link no longer reports revocation" do
+      redeemed("link-c", "family-c", "redeemed-c")
+      :ok = EctoCodeStore.record_family_access_token("family-c", "short-c", System.system_time(:second) - 1)
+      :ok = EctoCodeStore.revoke_family_access_tokens("family-c")
+      refute EctoCodeStore.access_token_revoked?("short-c")
+    end
+  end
 end

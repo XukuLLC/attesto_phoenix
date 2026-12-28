@@ -1218,4 +1218,42 @@ defmodule AttestoPhoenix.Controller.CredentialControllerTest do
   end
 
   defp body(conn), do: JSON.decode!(conn.resp_body)
+
+  describe "proof algorithms" do
+    defp configure_proof_algs(algs) do
+      Application.fetch_env!(:attesto_phoenix, Config)
+      |> Keyword.put(:credential_configurations_supported, %{
+        @configuration_id => %{
+          format: "dc+sd-jwt",
+          vct: @vct,
+          proof_types_supported: %{"jwt" => %{"proof_signing_alg_values_supported" => algs}}
+        }
+      })
+      |> put_config()
+    end
+
+    defp eddsa_proof(nonce) do
+      key = JOSE.JWK.generate_key({:okp, :Ed25519})
+      header = %{"alg" => "EdDSA", "jwk" => public_map(key), "typ" => "openid4vci-proof+jwt"}
+      claims = maybe_put_iss(%{"aud" => @issuer, "iat" => System.system_time(:second), "nonce" => nonce}, [])
+      key |> JOSE.JWT.sign(header, claims) |> JOSE.JWS.compact() |> elem(1)
+    end
+
+    test "a proof algorithm outside proof_signing_alg_values_supported is refused" do
+      configure_proof_algs(["ES256"])
+
+      assert post_credential(mint_token(), credential_request(CNonceStore.issue(60))).status == 200
+
+      nonce = CNonceStore.issue(60)
+      response = post_credential(mint_token(), credential_request(nonce, proof: eddsa_proof(nonce)))
+      assert response.status == 400
+      assert body(response)["error"] == "invalid_proof"
+    end
+
+    test "an advertised proof algorithm is accepted" do
+      configure_proof_algs(["ES256", "EdDSA"])
+      nonce = CNonceStore.issue(60)
+      assert post_credential(mint_token(), credential_request(nonce, proof: eddsa_proof(nonce))).status == 200
+    end
+  end
 end

@@ -54,7 +54,7 @@ available. The server pairs it with
 
 | Option | Behavior |
 | --- | --- |
-| `:issuers` | Map from exact issuer identifiers to options. An entry can supply `:jwks`, `:jwks_uri`, `:discovery`, `:allowed_algs`, and an `:audience` override. The audience defaults to the authorization server issuer. |
+| `:issuers` | Map from exact issuer identifiers to options. An entry can supply `:jwks`, `:jwks_uri`, `:discovery`, `:allowed_algs`, and an `:audience` override. The audience defaults to the authorization server issuer. `:allowed_algs` must be a non-empty list drawn from `Attesto.SigningAlg.allowed/0`; without it, every algorithm in that list is accepted. A malformed value from `:resolve_trusted_issuer` refuses the assertion. |
 | `:resolve_trusted_issuer` | Host callback `(iss, aud_tenant, client)` that supplies issuer options and recipient-tenant context. |
 | `:assertion_max_lifetime_seconds` | Maximum `exp - iat`. Defaults to 300 seconds. |
 | `:public_clients` | `:deny` by default. Set `:allow` to permit public clients. |

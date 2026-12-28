@@ -99,6 +99,13 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
       consumes it before a code is issued, so one consent click cannot approve a
       different client/redirect/scope/challenge.
 
+    * `attesto_access_token_links` - access tokens minted after an
+      authorization code was redeemed, at refresh or by token exchange, keyed
+      on their `jti` (the PRIMARY KEY) with the refresh `family_id` they came
+      from (`AttestoPhoenix.Schema.AccessTokenLink` / `EctoCodeStore`). Revoking
+      the family after code reuse then revokes these tokens too (OAuth 2.0
+      Security BCP §4.13). Rows are swept after their `expires_at`.
+
   ## Usage
 
       # Fresh installation:
@@ -129,6 +136,9 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
       # Add the nullable authorization-code family column before rolling nodes:
       mix attesto_phoenix.gen.migration --upgrade 4.19 --repo MyApp.Repo
 
+      # Add the access-token link table before rolling nodes:
+      mix attesto_phoenix.gen.migration --upgrade 6.2 --repo MyApp.Repo
+
   ## Options
 
     * `--help` - print concise usage, accepted options, and supported upgrade
@@ -137,7 +147,7 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
     * `--upgrade` - generate a migration to upgrade an existing database rather
       than creating fresh tables. Supported values: `3.0`/`3.0.0` and
       `3.1`/`3.1.0`, `3.4`/`3.4.0`, `3.6`/`3.6.0`, `3.7`/`3.7.0`,
-      `4.2`/`4.2.0`, `4.5`/`4.5.0`, and `4.19`/`4.19.0`. The 3.4 migration
+      `4.2`/`4.2.0`, `4.5`/`4.5.0`, `4.19`/`4.19.0`, and `6.2`/`6.2.0`. The 3.4 migration
       adds the nullable immutable `family_expires_at` and `attestation_jkt`
       columns without changing existing families. Pre-upgrade attested families require
       revocation and re-authorization because their original instance key was
@@ -219,7 +229,10 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
   or installing database triggers. Apply it before rolling nodes to 4.19.0 or
   later; no writer stop is required for this migration. During overlap the
   old sweeper still applies its previous retention rule; see the rolling-deploy
-  steps in the consumer migration guide.
+  steps in the consumer migration guide. The `--upgrade 6.2` milestone only
+  creates the `attesto_access_token_links` table and its indexes. Apply it
+  before rolling nodes to 6.2.0 or later; no writer stop is required, and the
+  previous release ignores the table.
 
   Fresh-install migrations are reversible. The 3.0 upgrade migration has a
   guarded rollback that refuses to discard revocations which 2.x cannot
@@ -252,7 +265,7 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
   @nonce_column_size 255
   @identifier_column_size 255
   @max_migration_version 99_999_999_999_999
-  @upgrade_milestones ~w(3.0 3.1 3.4 3.6 3.7 4.2 4.5 4.19)
+  @upgrade_milestones ~w(3.0 3.1 3.4 3.6 3.7 4.2 4.5 4.19 6.2)
   @accepted_option_labels [
     "--help",
     "--repo (-r)",
@@ -614,6 +627,22 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
     create_migration_file(path, base_name, code_retention_upgrade_migration_template(assigns), :code_retention)
   end
 
+  defp generate_for_repo(repo, opts, prefix, "6.2") do
+    ensure_repo(repo, [])
+    path = migrations_path(repo, opts)
+    create_directory(path)
+    base_name = "upgrade_attesto_phoenix_to_6_2"
+
+    assigns = [
+      module: migration_module(repo, base_name),
+      prefix: normalize_configured_prefix(prefix),
+      jti_size: @jti_column_size,
+      identifier_size: @identifier_column_size
+    ]
+
+    create_migration_file(path, base_name, access_token_links_upgrade_migration_template(assigns), :access_token_links)
+  end
+
   defp generate_for_repo(repo, opts, prefix, upgrade_version) do
     case upgrade_version do
       "3.0" -> generate_upgrade_3_0_for_repo(repo, opts, prefix)
@@ -662,6 +691,7 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
       pushed_authorization_requests: "attesto_pushed_authorization_requests",
       client_id_metadata: "attesto_client_id_metadata",
       consent_grants: "attesto_consent_grants",
+      access_token_links: "attesto_access_token_links",
       hash_size: @hash_column_size,
       jti_size: @jti_column_size,
       nonce_size: @nonce_column_size,
@@ -1024,7 +1054,8 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
         migration_kind_files(path, "upgrade_attesto_phoenix_to_3_7") ++
         migration_kind_files(path, "upgrade_attesto_phoenix_to_4_2") ++
         migration_kind_files(path, "upgrade_attesto_phoenix_to_4_5") ++
-        migration_kind_files(path, "upgrade_attesto_phoenix_to_4_19")
+        migration_kind_files(path, "upgrade_attesto_phoenix_to_4_19") ++
+        migration_kind_files(path, "upgrade_attesto_phoenix_to_6_2")
 
     if upgrade_files != [] do
       file_names =
@@ -1111,6 +1142,12 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
   end
 
   defp ensure_migration_kind_available!(path, base_name, :code_retention) do
+    if migration_kind_files(path, base_name) != [] do
+      Mix.raise("migration #{inspect(base_name)} already exists in #{path}")
+    end
+  end
+
+  defp ensure_migration_kind_available!(path, base_name, :access_token_links) do
     if migration_kind_files(path, base_name) != [] do
       Mix.raise("migration #{inspect(base_name)} already exists in #{path}")
     end
@@ -1647,10 +1684,27 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
 
       # Expiry sweeps scan by expires_at; consume hits the primary key.
       create index(:<%= @consent_grants %>, [:expires_at], prefix: prefix)
+
+      # Access tokens minted after redemption, at refresh or by token exchange,
+      # linked to their refresh family so code-reuse containment revokes them
+      # (AttestoPhoenix.Schema.AccessTokenLink). The revocation check reads the
+      # family's redeemed code row; the sweeper keeps that row while a linked
+      # token is unexpired and deletes links after expires_at.
+      create table(:<%= @access_token_links %>, primary_key: false, prefix: prefix) do
+        add :jti, :string, size: <%= @jti_size %>, primary_key: true, null: false
+        add :family_id, :string, size: <%= @identifier_size %>, null: false
+        add :expires_at, :utc_datetime, null: false
+
+        timestamps(updated_at: false, type: :utc_datetime)
+      end
+
+      create index(:<%= @access_token_links %>, [:family_id], prefix: prefix)
+      create index(:<%= @access_token_links %>, [:expires_at], prefix: prefix)
     end
 
     def down do
       prefix = <%= inspect @prefix %>
+      drop table(:<%= @access_token_links %>, prefix: prefix)
       drop table(:<%= @consent_grants %>, prefix: prefix)
       drop table(:<%= @client_id_metadata %>, prefix: prefix)
       drop table(:<%= @pushed_authorization_requests %>, prefix: prefix)
@@ -3069,6 +3123,45 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
       alter table(:attesto_authorization_codes, prefix: prefix) do
         remove :authorization_family_id
       end
+    end
+
+    defp effective_prefix(explicit_prefix) do
+      cond do
+        is_binary(explicit_prefix) and byte_size(explicit_prefix) > 0 ->
+          explicit_prefix
+
+        migrator_prefix = Ecto.Migration.prefix() ->
+          migrator_prefix
+
+        true ->
+          repo().config()[:migration_default_prefix]
+      end
+    end
+  end
+  """)
+
+  embed_template(:access_token_links_upgrade_migration, """
+  defmodule <%= inspect @module %> do
+    use Ecto.Migration
+
+    def up do
+      prefix = effective_prefix(<%= inspect @prefix %>)
+
+      create_if_not_exists table(:attesto_access_token_links, primary_key: false, prefix: prefix) do
+        add :jti, :string, size: <%= @jti_size %>, primary_key: true, null: false
+        add :family_id, :string, size: <%= @identifier_size %>, null: false
+        add :expires_at, :utc_datetime, null: false
+
+        timestamps(updated_at: false, type: :utc_datetime)
+      end
+
+      create_if_not_exists index(:attesto_access_token_links, [:family_id], prefix: prefix)
+      create_if_not_exists index(:attesto_access_token_links, [:expires_at], prefix: prefix)
+    end
+
+    def down do
+      prefix = effective_prefix(<%= inspect @prefix %>)
+      drop_if_exists table(:attesto_access_token_links, prefix: prefix)
     end
 
     defp effective_prefix(explicit_prefix) do

@@ -139,6 +139,20 @@ host route when using one. The installer accepts only `/oauth` or a prefix that
 ends in `/oauth`, using literal slash-separated segments with letters, digits,
 `_`, or `-`; it rejects other values before changing files.
 
+## Access-token link upgrade
+
+1. Generate `mix attesto_phoenix.gen.migration --upgrade 6.2` and apply it
+   while old nodes run. It only creates `attesto_access_token_links` and its
+   indexes; earlier releases ignore the table.
+2. Roll nodes to 6.2.0 or later. No drain or service stop is required.
+
+New nodes link every access token minted at refresh or by token exchange to
+its refresh family, so revoking the family after authorization-code reuse
+revokes those tokens too. Tokens minted by an old node during the roll are not
+linked and keep the earlier behaviour: they stay valid until they expire. A
+node started before the migration gets SQL errors at refresh, token exchange
+and the revocation check, because those statements name the new table.
+
 ## Authorization-code retention upgrade
 
 1. Generate `mix attesto_phoenix.gen.migration --upgrade 4.19`

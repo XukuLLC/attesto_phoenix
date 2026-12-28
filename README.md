@@ -184,7 +184,7 @@ def deps do
 end
 ```
 
-Requires `attesto >= 2.42.0 and < 3.0.0`.
+Requires `attesto >= 2.43.0 and < 3.0.0`.
 
 For `prompt=login`, the authentication callback must return `auth_time` at or
 later than `auth_opts.parked_at` on an interaction resume. Fresh requests allow
@@ -511,9 +511,11 @@ guide](guides/upgrade_3_0_schema_prefix.md); do not infer it from configuration.
 
 When upgrading to this release, generate and apply every missing milestone
 below, in order. Keep every token writer stopped for the milestones through
-4.5. The 4.19 migration only adds a nullable column; apply it before rolling
-nodes to 4.19.0 or later, with no writer stop required. Follow the
-[rolling-deploy steps](guides/consumer_migration.md#authorization-code-retention-upgrade).
+4.5. The 4.19 migration only adds a nullable column and the 6.2 migration only
+adds a table; apply each before rolling nodes to that release or later, with no
+writer stop required. Follow the
+[rolling-deploy steps](guides/consumer_migration.md#authorization-code-retention-upgrade)
+and the [access-token link steps](guides/consumer_migration.md#access-token-link-upgrade).
 
 Remove every legacy `:table_prefix` setting after the database inventory and
 before running this command. The generator refuses that retired key even when
@@ -532,6 +534,7 @@ mix attesto_phoenix.gen.migration --upgrade 3.7 --repo MyApp.Repo
 mix attesto_phoenix.gen.migration --upgrade 4.2 --repo MyApp.Repo
 mix attesto_phoenix.gen.migration --upgrade 4.5 --repo MyApp.Repo
 mix attesto_phoenix.gen.migration --upgrade 4.19 --repo MyApp.Repo
+mix attesto_phoenix.gen.migration --upgrade 6.2 --repo MyApp.Repo
 
 # Dedicated PostgreSQL schema:
 mix attesto_phoenix.gen.migration --upgrade 3.0 --repo MyApp.Repo --schema-prefix oauth
@@ -542,6 +545,7 @@ mix attesto_phoenix.gen.migration --upgrade 3.7 --repo MyApp.Repo --schema-prefi
 mix attesto_phoenix.gen.migration --upgrade 4.2 --repo MyApp.Repo --schema-prefix oauth
 mix attesto_phoenix.gen.migration --upgrade 4.5 --repo MyApp.Repo --schema-prefix oauth
 mix attesto_phoenix.gen.migration --upgrade 4.19 --repo MyApp.Repo --schema-prefix oauth
+mix attesto_phoenix.gen.migration --upgrade 6.2 --repo MyApp.Repo --schema-prefix oauth
 ```
 
 The 3.0 file adds the unique `(family_id, generation)` index, creates the

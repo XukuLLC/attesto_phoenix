@@ -291,7 +291,9 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
       :ok
     else
       {:error,
-       error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}", reason: :unsupported_grant_type)}
+       error(@error_unsupported_grant_type, unsupported_grant_type_description(grant_type),
+         reason: :unsupported_grant_type
+       )}
     end
   end
 
@@ -311,14 +313,14 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
           :ok
         else
           {:error,
-           error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}",
+           error(@error_unsupported_grant_type, unsupported_grant_type_description(grant_type),
              reason: :client_grant_type_not_allowed
            )}
         end
 
       nil when grant_type in @explicit_registration_grants ->
         {:error,
-         error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}",
+         error(@error_unsupported_grant_type, unsupported_grant_type_description(grant_type),
            reason: :client_grant_types_not_configured
          )}
 
@@ -554,7 +556,18 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # RFC 6749 §5.2.
   defp dispatch(%Request{grant_type: grant_type}) do
     {:error,
-     error(@error_unsupported_grant_type, "unsupported grant_type: #{grant_type}", reason: :unsupported_grant_type)}
+     error(@error_unsupported_grant_type, unsupported_grant_type_description(grant_type),
+       reason: :unsupported_grant_type
+     )}
+  end
+
+  # The request's grant_type is echoed only when it is printable ASCII within
+  # the RFC 6749 §5.2 error_description charset. Anything else, a line break
+  # included, would forge lines in the denial log and fall outside that charset.
+  defp unsupported_grant_type_description(grant_type) do
+    if is_binary(grant_type) and Regex.match?(~r/\A[\x21\x23-\x5B\x5D-\x7E]{1,256}\z/, grant_type),
+      do: "unsupported grant_type: #{grant_type}",
+      else: "unsupported grant_type"
   end
 
   defp finish_device_code(request, device_code, {token_type, binding} = sender, pending_claim, prepared) do
@@ -668,6 +681,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
          :ok <- require_subject_token_type(params),
          {:ok, binding, _token_type, pending_claim} <- resolve_sender_constraint(request),
          {:ok, claims} <- verify_subject_token(config, subject_token, binding),
+         :ok <- require_chainable_binding(claims),
          {:ok, sub} <- require_subject_claim(claims),
          {:ok, {target_as, resource_claim}} <- resolve_identity_chaining_target(config, client, params, claims),
          requested = requested_exchange_scope(params, claims),
@@ -1646,7 +1660,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
              # (never re-stamped on rotation), so the refreshed access token
              # reports the real authentication event.
              audience_opts(rotated.context.resource) ++ context_auth_context_opts(rotated.context)
-           ) do
+           ),
+         :ok <- link_family_access_token(config, rotated.family_id, response.access_token) do
       response =
         response
         |> put_refresh_response(rotated, config)
@@ -2782,6 +2797,34 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
     end
   end
 
+  # Link an access token minted after redemption to its refresh family, so that
+  # revoking the family after authorization-code reuse revokes it too (OAuth 2.0
+  # Security BCP §4.13; RFC 6749 §4.1.2 asks for every token issued from the
+  # code). A code store without the optional callbacks keeps the earlier
+  # behaviour, which revoked only the token minted at redemption.
+  defp link_family_access_token(config, family_id, access_token) when is_binary(family_id) and family_id != "",
+    do: link_access_token(config, :record_family_access_token, family_id, access_token)
+
+  defp link_family_access_token(_config, _family_id, _access_token), do: :ok
+
+  defp link_derived_access_token(config, parent_jti, access_token) when is_binary(parent_jti) and parent_jti != "",
+    do: link_access_token(config, :record_derived_access_token, parent_jti, access_token)
+
+  defp link_derived_access_token(_config, _parent_jti, _access_token), do: :ok
+
+  defp link_access_token(config, callback, parent, access_token) do
+    store = grant_store(config, :code_store)
+
+    with true <- is_atom(store) and not is_nil(store) and Code.ensure_loaded?(store),
+         true <- function_exported?(store, callback, 3),
+         {:ok, %{"jti" => jti, "exp" => exp}} when is_binary(jti) and jti != "" and is_integer(exp) <-
+           decode_access_token_claims(access_token) do
+      :ok = apply(store, callback, [parent, jti, exp])
+    end
+
+    :ok
+  end
+
   defp decode_access_token_claims(token) when is_binary(token) do
     case JWS.peek_json(token, :payload) do
       {:ok, claims} -> {:ok, claims}
@@ -2813,7 +2856,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
              principal,
              SenderConstraint.mint_opts(binding) ++
                pairwise_opts ++ audience_opts(audience) ++ [now: now, lifetime: lifetime]
-           ) do
+           ),
+         :ok <- link_derived_access_token(config, Map.get(claims, "jti"), minted.access_token) do
       {:ok,
        %{
          access_token: minted.access_token,
@@ -2987,6 +3031,18 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
 
   defp chaining_cnf_claim({:dpop, jkt}) when is_binary(jkt) and jkt != "", do: %{"jkt" => jkt}
   defp chaining_cnf_claim(_binding), do: nil
+
+  # An ID-JAG can carry a DPoP key binding (`cnf.jkt`) but not a certificate
+  # binding, so chaining a certificate-bound subject token would hand out an
+  # unbound assertion for a token that only its certificate holder could use.
+  defp require_chainable_binding(%{"cnf" => %{"x5t#S256" => _thumbprint}}) do
+    {:error,
+     error(@error_invalid_request, "a certificate-bound subject token cannot be chained",
+       reason: :certificate_bound_subject_token
+     )}
+  end
+
+  defp require_chainable_binding(_claims), do: :ok
 
   defp exchange_actor(claims, authenticated_client_id) do
     actor = %{"sub" => authenticated_client_id}

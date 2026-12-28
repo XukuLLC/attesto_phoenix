@@ -121,6 +121,8 @@ defmodule AttestoPhoenix.Verifier do
   # first segment is base64url-encoded JSON — before decrypting, rather than
   # introspecting the decoded %JOSE.JWE{} struct.
   @accepted_response_encs ~w(A128GCM A256GCM)
+  # Advertised as `kb-jwt_alg_values` and enforced on every key-binding JWT.
+  @key_binding_algs ["ES256"]
 
   @type create_attrs :: %{
           required(:dcql_query) => map(),
@@ -560,7 +562,7 @@ defmodule AttestoPhoenix.Verifier do
         "dc+sd-jwt" => %{
           "sd-jwt_alg_values" =>
             Enum.filter(Config.verifier_accepted_algs(config) || ["ES256"], &(&1 in SigningAlg.fapi_algs())),
-          "kb-jwt_alg_values" => ["ES256"]
+          "kb-jwt_alg_values" => @key_binding_algs
         },
         "mso_mdoc" => %{
           "issuerauth_alg_values" => Enum.map(Config.verifier_accepted_algs(config) || ["ES256"], &Cose.alg_id/1),
@@ -865,11 +867,13 @@ defmodule AttestoPhoenix.Verifier do
       resolve_status: status_resolver(config)
     ]
 
+    # Accept exactly what the client metadata advertises: issuer signatures in
+    # `:verifier_accepted_algs` (ES256 when unset, as advertised) and
+    # key-binding JWTs in `kb-jwt_alg_values`.
     options =
-      case Config.verifier_accepted_algs(config) do
-        nil -> options
-        algs -> Keyword.put(options, :accepted_algs, algs)
-      end
+      options
+      |> Keyword.put(:accepted_algs, Config.verifier_accepted_algs(config) || ["ES256"])
+      |> Keyword.put(:key_binding_algs, @key_binding_algs)
 
     options =
       case Config.verifier_certificate_trust(config) do

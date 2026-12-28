@@ -3763,4 +3763,47 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
       end
     end
   end
+
+  describe "identity chaining and certificate binding" do
+    test "refuses to chain a certificate-bound subject token" do
+      der = self_signed_cert_der()
+      domain_b = "https://as-b.example"
+
+      config =
+        config(
+          mtls_enabled: true,
+          cert_der: fn _conn -> der end,
+          identity_chaining: [
+            enabled: true,
+            allowed_audiences: [domain_b],
+            requested_token_types: [@token_type_jwt, "urn:ietf:params:oauth:token-type:id-jag"]
+          ]
+        )
+
+      mtls_input = %{
+        dpop_proof: nil,
+        mtls_cert_der: der,
+        http_uri: "https://issuer.example/oauth/token",
+        http_method: "POST"
+      }
+
+      assert {:ok, subject, _events} =
+               Token.issue(config, request(config, params: %{"scope" => "read"}, sender_constraint_input: mtls_input))
+
+      chain =
+        request(config,
+          grant_type: @grant_token_exchange,
+          params: %{
+            "subject_token" => subject.access_token,
+            "subject_token_type" => @subject_token_type_access_token,
+            "requested_token_type" => "urn:ietf:params:oauth:token-type:id-jag",
+            "audience" => domain_b
+          },
+          sender_constraint_input: mtls_input
+        )
+
+      assert {:error, %OAuthError{error: :invalid_request, reason: :certificate_bound_subject_token}, _events} =
+               Token.issue(config, chain)
+    end
+  end
 end

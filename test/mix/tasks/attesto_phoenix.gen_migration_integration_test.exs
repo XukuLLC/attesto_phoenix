@@ -50,6 +50,7 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.MigrationIntegrationTest do
     attesto_pushed_authorization_requests
     attesto_client_id_metadata
     attesto_consent_grants
+    attesto_access_token_links
   )
 
   setup do

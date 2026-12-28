@@ -4926,6 +4926,7 @@ defmodule AttestoPhoenix.Config do
   defp validate_jwt_bearer!(%__MODULE__{} = config) do
     if jwt_bearer_enabled?(config) do
       validate_jwt_bearer_options!(jwt_bearer(config))
+      validate_jwt_bearer_issuers_algs!(Keyword.get(jwt_bearer(config), :issuers, %{}))
 
       if is_nil(resolve_jwt_bearer_subject_fun(config)) do
         raise ArgumentError,
@@ -4958,6 +4959,30 @@ defmodule AttestoPhoenix.Config do
             "AttestoPhoenix.Config: jwt_bearer :authorization_details_types_supported must be a list of non-empty strings."
     end
   end
+
+  defp validate_jwt_bearer_issuers_algs!(issuers) when is_map(issuers),
+    do: Enum.each(issuers, &validate_jwt_bearer_issuer_algs!/1)
+
+  defp validate_jwt_bearer_issuers_algs!(_issuers), do: :ok
+
+  defp validate_jwt_bearer_issuer_algs!({issuer, issuer_opts}) when is_list(issuer_opts) or is_map(issuer_opts) do
+    case if(is_map(issuer_opts),
+           do: Map.fetch(issuer_opts, :allowed_algs),
+           else: Keyword.fetch(issuer_opts, :allowed_algs)
+         ) do
+      :error ->
+        :ok
+
+      {:ok, algs} ->
+        if !(is_list(algs) and algs != [] and Enum.all?(algs, &(&1 in Attesto.SigningAlg.allowed()))) do
+          raise ArgumentError,
+                "AttestoPhoenix.Config: jwt_bearer issuer #{inspect(issuer)} :allowed_algs must be a non-empty " <>
+                  "list drawn from #{inspect(Attesto.SigningAlg.allowed())}."
+        end
+    end
+  end
+
+  defp validate_jwt_bearer_issuer_algs!(_entry), do: :ok
 
   defp validate_identity_chaining!(%__MODULE__{} = config) do
     if identity_chaining_enabled?(config) do

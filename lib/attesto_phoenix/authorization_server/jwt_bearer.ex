@@ -463,10 +463,13 @@ defmodule AttestoPhoenix.AuthorizationServer.JwtBearer do
     end
   end
 
+  # A present :allowed_algs is passed through as given, so core refuses every
+  # assertion for an empty or malformed list instead of widening it to core's
+  # default set.
   defp accepted_algs_opt(issuer_opts) do
-    case Map.get(issuer_opts, :allowed_algs) do
-      algs when is_list(algs) and algs != [] -> [accepted_algs: algs]
-      _ -> []
+    case Map.fetch(issuer_opts, :allowed_algs) do
+      {:ok, algs} -> [accepted_algs: algs]
+      :error -> []
     end
   end
 

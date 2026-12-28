@@ -13,14 +13,22 @@ defmodule AttestoPhoenix.Store.EctoCodeStore do
   prefix resolution follow the request-local `AttestoPhoenix.Config`.
 
   Upgrade existing databases with the migration generator's
-  `--upgrade 4.19` milestone before rolling nodes.
+  `--upgrade 4.19` and `--upgrade 6.2` milestones before rolling nodes.
   The previous release continues to read and write the same lifecycle columns.
+
+  Access tokens minted after redemption, at refresh or by token exchange, are
+  linked to their refresh family in `attesto_access_token_links`
+  (`record_family_access_token/3`, `record_derived_access_token/3`). Revoking
+  the family after code reuse stamps the redeemed code's row, and
+  `access_token_revoked?/1` reports a linked token revoked when its family's
+  code row is.
   """
   @behaviour Attesto.CodeStore
 
   import Ecto.Query, only: [from: 2]
 
   alias AttestoPhoenix.Config
+  alias AttestoPhoenix.Schema.AccessTokenLink
   alias AttestoPhoenix.Schema.Authorization
   alias AttestoPhoenix.Store.Ecto, as: StoreEcto
 
@@ -189,12 +197,77 @@ defmodule AttestoPhoenix.Store.EctoCodeStore do
   @impl Attesto.CodeStore
   def access_token_revoked?(jti) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
+    opts = [prefix: Config.table_prefix()] ++ @claims_query_opts
 
-    query =
+    redeemed =
       from a in Authorization,
         where: a.access_token_jti == ^jti and not is_nil(a.access_token_revoked_at) and a.access_token_expires_at > ^now
 
-    repo().exists?(query, [prefix: Config.table_prefix()] ++ @claims_query_opts)
+    # A linked token is revoked once its family's redeemed code row is. Reading
+    # the code row, rather than copying the flag onto links, leaves no window
+    # in which a link written during containment misses it.
+    linked =
+      from l in AccessTokenLink,
+        join: a in Authorization,
+        on: a.family_id == l.family_id,
+        where:
+          l.jti == ^jti and l.expires_at > ^now and a.consumed_success == true and
+            not is_nil(a.access_token_revoked_at)
+
+    repo().exists?(redeemed, opts) or repo().exists?(linked, opts)
+  end
+
+  @impl Attesto.CodeStore
+  def record_family_access_token(family, jti, expiry)
+      when is_binary(family) and family != "" and is_binary(jti) and jti != "" and is_integer(expiry) do
+    {repo, prefix} = StoreEcto.mutation_context()
+    insert_link(repo, prefix, family, jti, expiry)
+  end
+
+  @impl Attesto.CodeStore
+  def record_derived_access_token(parent, jti, expiry)
+      when is_binary(parent) and is_binary(jti) and jti != "" and is_integer(expiry) do
+    {repo, prefix} = StoreEcto.mutation_context()
+
+    case token_family(repo, prefix, parent) do
+      nil -> :ok
+      family -> insert_link(repo, prefix, family, jti, expiry)
+    end
+  end
+
+  defp insert_link(repo, prefix, family, jti, expiry) do
+    row = %{
+      jti: jti,
+      family_id: family,
+      expires_at: DateTime.from_unix!(expiry),
+      inserted_at: DateTime.utc_now() |> DateTime.truncate(:second)
+    }
+
+    repo.insert_all(AccessTokenLink, [row],
+      on_conflict: :nothing,
+      conflict_target: [:jti],
+      prefix: prefix,
+      log: false,
+      telemetry_event: nil
+    )
+
+    :ok
+  end
+
+  # The family of a token linked at refresh or exchange, or of the token minted
+  # at redemption.
+  defp token_family(repo, prefix, jti) do
+    opts = [prefix: prefix] ++ @claims_query_opts
+
+    repo.one(from(l in AccessTokenLink, where: l.jti == ^jti, select: l.family_id), opts) ||
+      repo.one(
+        from(a in Authorization,
+          where: a.access_token_jti == ^jti and a.consumed_success == true and not is_nil(a.family_id),
+          select: a.family_id,
+          limit: 1
+        ),
+        opts
+      )
   end
 
   # Capture provenance before any finalization overwrites family_id. Finished
