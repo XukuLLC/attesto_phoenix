@@ -149,9 +149,11 @@ ends in `/oauth`, using literal slash-separated segments with letters, digits,
 New nodes link every access token minted at refresh or by token exchange to
 its refresh family, so revoking the family after authorization-code reuse
 revokes those tokens too. Tokens minted by an old node during the roll are not
-linked and keep the earlier behaviour: they stay valid until they expire. A
-node started before the migration gets SQL errors at refresh, token exchange
-and the revocation check, because those statements name the new table.
+linked and keep the earlier behaviour: they stay valid until they expire. On
+6.2.1 and later, a node started before the migration fails at startup: the
+packaged sweeper refuses to start and names the migration command. Without
+the packaged sweeper, refresh, token exchange and the revocation check raise
+the same message.
 
 ## Authorization-code retention upgrade
 

@@ -403,6 +403,39 @@ defmodule AttestoPhoenix.Store.EctoSweeperTest do
     assert TestRepo.get_by(Authorization, code_hash: "locked-expired") == nil
   end
 
+  test "refuses to start when the access-token link table is missing, naming the migration to run" do
+    prefix = "auth_no_links_#{System.unique_integer([:positive, :monotonic])}"
+    TestRepo.query!("CREATE SCHEMA #{prefix}")
+
+    for table <- @swept_tables -- ["attesto_access_token_links"] do
+      TestRepo.query!("CREATE TABLE #{prefix}.#{table} (LIKE public.#{table} INCLUDING ALL)")
+    end
+
+    assert_raise RuntimeError, ~r/mix attesto_phoenix\.gen\.migration --upgrade 6\.2/, fn ->
+      EctoCodeStore.validate_links_schema!(TestRepo, prefix)
+    end
+
+    Process.flag(:trap_exit, true)
+
+    config =
+      Config.new(
+        issuer: "https://issuer.example",
+        audience: "https://resource.example",
+        keystore: FakeKeystore,
+        repo: TestRepo,
+        schema_prefix: prefix,
+        sweep_interval_ms: 60_000,
+        load_client: fn _ -> {:error, :not_found} end,
+        verify_dummy_client_secret: fn _secret -> false end,
+        verify_client_secret: fn _, _ -> false end,
+        load_principal: fn _ -> {:error, :not_found} end
+      )
+
+    assert {:error, {%RuntimeError{message: message}, _stacktrace}} = Sweeper.start_link(config: config, name: nil)
+    assert message =~ "attesto_access_token_links"
+    assert message =~ "--upgrade 6.2"
+  end
+
   defp start_sweeper(schema_prefix \\ nil, overrides \\ []) do
     config =
       [

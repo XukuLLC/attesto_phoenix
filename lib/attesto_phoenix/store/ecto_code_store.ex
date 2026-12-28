@@ -214,8 +214,38 @@ defmodule AttestoPhoenix.Store.EctoCodeStore do
           l.jti == ^jti and l.expires_at > ^now and a.consumed_success == true and
             not is_nil(a.access_token_revoked_at)
 
-    repo().exists?(redeemed, opts) or repo().exists?(linked, opts)
+    repo().exists?(redeemed, opts) or links_table!(fn -> repo().exists?(linked, opts) end)
   end
+
+  @doc false
+  # Run at sweeper start: a node started before the 6.2 migration would
+  # otherwise boot and fail later, at refresh, token exchange and the
+  # revocation check.
+  @spec validate_links_schema!(module(), String.t() | nil) :: :ok
+  def validate_links_schema!(repo, prefix) when is_atom(repo) and (is_binary(prefix) or is_nil(prefix)) do
+    links_table!(fn ->
+      repo.all(from(l in AccessTokenLink, select: l.jti, limit: 0), prefix: prefix, log: false, telemetry_event: nil)
+    end)
+
+    :ok
+  end
+
+  @missing_links_table "AttestoPhoenix: the attesto_access_token_links table does not exist. Generate and apply " <>
+                         "it before starting this release: mix attesto_phoenix.gen.migration --upgrade 6.2 " <>
+                         "--repo MyApp.Repo (add --schema-prefix when the tables live in another schema)"
+
+  defp links_table!(fun) do
+    fun.()
+  rescue
+    error -> reraise_missing_links(error, __STACKTRACE__)
+  end
+
+  # Matched by struct name: Postgrex is the host's dependency, not this
+  # package's.
+  defp reraise_missing_links(%{__struct__: Postgrex.Error, postgres: %{code: :undefined_table}}, stacktrace),
+    do: reraise(RuntimeError, [message: @missing_links_table], stacktrace)
+
+  defp reraise_missing_links(error, stacktrace), do: reraise(error, stacktrace)
 
   @impl Attesto.CodeStore
   def record_family_access_token(family, jti, expiry)
@@ -243,13 +273,15 @@ defmodule AttestoPhoenix.Store.EctoCodeStore do
       inserted_at: DateTime.utc_now() |> DateTime.truncate(:second)
     }
 
-    repo.insert_all(AccessTokenLink, [row],
-      on_conflict: :nothing,
-      conflict_target: [:jti],
-      prefix: prefix,
-      log: false,
-      telemetry_event: nil
-    )
+    links_table!(fn ->
+      repo.insert_all(AccessTokenLink, [row],
+        on_conflict: :nothing,
+        conflict_target: [:jti],
+        prefix: prefix,
+        log: false,
+        telemetry_event: nil
+      )
+    end)
 
     :ok
   end
@@ -259,7 +291,7 @@ defmodule AttestoPhoenix.Store.EctoCodeStore do
   defp token_family(repo, prefix, jti) do
     opts = [prefix: prefix] ++ @claims_query_opts
 
-    repo.one(from(l in AccessTokenLink, where: l.jti == ^jti, select: l.family_id), opts) ||
+    links_table!(fn -> repo.one(from(l in AccessTokenLink, where: l.jti == ^jti, select: l.family_id), opts) end) ||
       repo.one(
         from(a in Authorization,
           where: a.access_token_jti == ^jti and a.consumed_success == true and not is_nil(a.family_id),
