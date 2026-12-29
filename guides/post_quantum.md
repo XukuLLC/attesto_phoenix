@@ -9,6 +9,18 @@ For key generation (`mix attesto.mldsa.generate`), runtime inventory
 the core
 [`attesto` post-quantum deployment guide](https://github.com/XukuLLC/attesto/blob/main/guides/post_quantum.md).
 
+Run the endpoint and outbound clients on a patched OTP 29 runtime and prefer
+the RFC 10024 `X25519MLKEM768` TLS group where all required infrastructure has
+been tested. Registered ML-DSA signing and RFC 9881 certificate handling come
+from `attesto` and remain opt-in; the FAPI 2.0 allowlist is unchanged.
+
+For an RFC 9964 authorization-server lane, configure
+`access_token_keystore: Attesto.Keystore.StaticAKP` and
+`post_quantum_signatures: true` in `AttestoPhoenix.Config`, and leave
+`keystore` on the registered classical key. Do not switch access-token signing
+before resource servers have refreshed the overlapping JWKS; the
+[four-phase rollout](#four-phase-rollout) gives the order.
+
 ## What stays classical by default
 
 - **General `:keystore` remains classical.** ID tokens, JARM authorization

@@ -28,7 +28,8 @@ Build an `AttestoPhoenix.Config`. The recommended production shape is the named
 behaviours - `AttestoPhoenix.ClientStore`, `AttestoPhoenix.PrincipalStore`,
 `AttestoPhoenix.ScopePolicy`, `AttestoPhoenix.ConsentPolicy`,
 `AttestoPhoenix.RegistrationStore`, `AttestoPhoenix.EventSink` - wired into the
-matching Config keys. See `guides/examples.md` for minimal configs.
+matching Config keys. See [Example configurations](examples.md) for minimal
+configs and [Configuration](configuration.md) for the callbacks.
 
 Declare protocol capability explicitly. OIDC hosts should set
 `openid_provider: true` (also the compatibility default); OAuth-only hosts set

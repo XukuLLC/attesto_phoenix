@@ -32,7 +32,7 @@ defmodule Mix.Tasks.AttestoPhoenix.Gen.Migration do
       separate table preserves a revocation after every row in the family has
       been swept. Existing installations upgrading to a release that uses
       this table must apply a forward migration before starting the new code;
-      see the upgrade notes in the README and CHANGELOG.
+      see `guides/upgrading.md` and the CHANGELOG.
 
     * `attesto_device_codes` - the device authorization grant store
       (`AttestoPhoenix.Schema.DeviceCode`, RFC 8628). One row per device code,
