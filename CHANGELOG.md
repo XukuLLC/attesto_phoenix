@@ -6,6 +6,47 @@ functions and behaviour contracts remain compatible within 6.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [6.3.0] - 2026-12-28
+
+### Behavior change
+
+- An access token minted at refresh no longer outlives its refresh family.
+  With `:refresh_token_max_lifetime`, each family has a fixed deadline that
+  already capped every successor refresh token. Before, the access token
+  minted at refresh still got the full `:access_token_ttl`, so a refresh one
+  minute before the deadline produced an access token valid for up to 15 more
+  minutes. After, its lifetime is the smaller of `:access_token_ttl` and the
+  time left before the deadline, and `expires_in` reports that. A refresh at
+  or past the deadline is refused with `invalid_grant`. Families without a
+  deadline are unchanged.
+- With `:authorization_grant_id_claim` configured, a token-exchange access
+  token now carries the grant-ID claim of its subject token. Before, token
+  exchange dropped the claim, so a host that revokes a grant by denylisting
+  its grant ID left exchanged tokens working until they expired. After, the
+  exchanged token carries the same value, and a subject token without the
+  claim still yields a token without it.
+- With `:dpop_bound_access_tokens_required`, the PAR endpoint rejects a pushed
+  request that carries neither a `DPoP` proof nor a `dpop_jkt` parameter, with
+  `invalid_request` (`draft-ietf-oauth-as-metadata-dpop-required-00` §3,
+  RFC 9449 §10.1). Before, such a push was stored, and the authorization
+  code it led to was not bound to a key.
+- Introspection now checks a contained access token through the core
+  `Attesto.Introspection` `:code_store` option. A revoked token is reported
+  inactive before `:introspection_authorize` is called; before, the callback
+  saw it first. A `:code_store` whose `access_token_revoked?/1` raises or
+  returns a non-boolean now makes the token inactive and emits
+  `[:attesto, :introspection, :code_store_failed]`; before, introspection
+  raised and the endpoint answered 500.
+
+### Changed
+
+- Requires attesto `>= 2.44.0` for the introspection `:code_store` option.
+- Identity-chaining references cite RFC 10092 instead of
+  `draft-ietf-oauth-identity-chaining-17`; the RFC made no normative change.
+  `:dpop_bound_access_tokens_required` cites the working-group draft
+  `draft-ietf-oauth-as-metadata-dpop-required-00`, which replaced the
+  individual draft with the same parameter and rules.
+
 ## [6.2.1] - 2026-12-28
 
 ### Fixed

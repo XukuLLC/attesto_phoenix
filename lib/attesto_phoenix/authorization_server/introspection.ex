@@ -3,9 +3,9 @@ defmodule AttestoPhoenix.AuthorizationServer.Introspection do
   OAuth 2.0 Token Introspection (RFC 7662) and JWT-Secured Introspection
   Response (RFC 9701), as conn-free core.
 
-  Evaluates token activeness through `Attesto.Introspection`, applies
-  `AttestoPhoenix.ProtectedResource.access_token_revoked?/2` to contained access
-  tokens, enforces the caller-authorization policy (RFC 7662 §2.2 and §4,
+  Evaluates token activeness through `Attesto.Introspection`, which also
+  reports inactive an access token the configured `:code_store` reports
+  revoked, enforces the caller-authorization policy (RFC 7662 §2.2 and §4,
   RFC 9701 §5), and optionally signs the RFC 9701 JWT response via
   `Attesto.SignedIntrospection`.
 
@@ -27,7 +27,6 @@ defmodule AttestoPhoenix.AuthorizationServer.Introspection do
     Callback,
     Config,
     OAuthError,
-    ProtectedResource,
     ResourceAudiencePolicy
   }
 
@@ -72,13 +71,13 @@ defmodule AttestoPhoenix.AuthorizationServer.Introspection do
       token,
       [
         refresh_store: refresh_store(config),
+        code_store: config.code_store,
         issuer: config.issuer,
         token_type_hint: token_type_hint,
         trusted_audiences: ResourceAudiencePolicy.resolver(config),
         authorize: caller_authorize(config, client_id)
       ] ++ SubjectIdentifier.verify_opts(config)
     )
-    |> suppress_contained_access_token(config)
     |> put_caller_subject(config, client_id)
   end
 
@@ -109,14 +108,6 @@ defmodule AttestoPhoenix.AuthorizationServer.Introspection do
     # path), so signing never depends on the optional `:client_id` callback.
     SignedIntrospection.response_jwt(protocol_config, client_id, response)
   end
-
-  defp suppress_contained_access_token(%{"active" => true} = response, config) do
-    if ProtectedResource.access_token_revoked?(config, response),
-      do: %{"active" => false},
-      else: response
-  end
-
-  defp suppress_contained_access_token(response, _config), do: response
 
   defp refresh_store(%Config{refresh_store: store}) when is_atom(store) and not is_nil(store), do: store
 

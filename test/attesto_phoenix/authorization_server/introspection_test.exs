@@ -42,7 +42,9 @@ defmodule AttestoPhoenix.AuthorizationServer.IntrospectionTest do
 
   defmodule RevokedAccessTokenStore do
     @moduledoc false
+    use Attesto.Test.CodeStoreDelegates
 
+    @impl true
     def access_token_revoked?(jti), do: jti == Process.get({__MODULE__, :jti})
   end
 
@@ -192,11 +194,14 @@ defmodule AttestoPhoenix.AuthorizationServer.IntrospectionTest do
 
     test "suppresses an access token contained in code_store.access_token_revoked?/1" do
       config = build_config(code_store: RevokedAccessTokenStore)
-      jwt = mint_access_token(config)
+      jwt = mint_access_token(config, "owner-client")
       {:ok, payload} = JWS.peek_json(jwt, :payload)
-      Process.put({RevokedAccessTokenStore, :jti}, payload["jti"])
 
-      assert Introspection.introspect(config, "caller-client", jwt) == %{"active" => false}
+      Process.put({RevokedAccessTokenStore, :jti}, "another-jti")
+      assert Introspection.introspect(config, "owner-client", jwt)["active"] == true
+
+      Process.put({RevokedAccessTokenStore, :jti}, payload["jti"])
+      assert Introspection.introspect(config, "owner-client", jwt) == %{"active" => false}
     end
   end
 

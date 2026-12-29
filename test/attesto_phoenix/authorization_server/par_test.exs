@@ -566,6 +566,30 @@ defmodule AttestoPhoenix.AuthorizationServer.PARTest do
       refute Map.has_key?(stored, "dpop_jkt")
     end
 
+    test "rejects a push bound by neither a proof nor dpop_jkt under the AS-wide DPoP requirement" do
+      # draft-ietf-oauth-as-metadata-dpop-required-00 §3; RFC 9449 §10.1.
+      config = config(dpop_bound_access_tokens_required: true)
+
+      assert {:error, %OAuthError{error: :invalid_request, status: 400, error_description: description}} =
+               PAR.store(config, request(params: base_params()))
+
+      assert description =~ "DPoP binding required"
+    end
+
+    test "accepts a proof or a dpop_jkt alone under the AS-wide DPoP requirement" do
+      {proof, jkt} = dpop_proof_and_jkt()
+      config = config(dpop_bound_access_tokens_required: true)
+
+      assert {:ok, %{request_uri: by_proof}} =
+               PAR.store(config, request(params: base_params(), dpop_input: dpop_input(proofs: [proof])))
+
+      assert {:ok, %{"dpop_jkt" => ^jkt}, 45} = Store.lookup(by_proof)
+
+      params = Map.put(base_params(), "dpop_jkt", jkt)
+      assert {:ok, %{request_uri: by_jkt}} = PAR.store(config, request(params: params))
+      assert {:ok, %{"dpop_jkt" => ^jkt}, 45} = Store.lookup(by_jkt)
+    end
+
     test "rejects a malformed proof with invalid_dpop_proof" do
       config = config()
       req = request(params: base_params(), dpop_input: dpop_input(proofs: ["not-a-jwt"]))
