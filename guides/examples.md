@@ -1,6 +1,7 @@
 # Example configurations
 
-Three minimal `AttestoPhoenix.Config` setups. They use the host wiring below:
+Three minimal `AttestoPhoenix.Config` setups; [Configuration](configuration.md)
+explains the keys. They use the host wiring below:
 
 ```elixir
 config :attesto_phoenix, otp_app: :my_app, repo: MyApp.Repo
@@ -211,4 +212,4 @@ as `/auth` that would not match those tails. A different suffix or an explicit
 per-endpoint override requires a host-mounted route with the exact advertised
 path; configure that manually rather than relying on the generated mount.
 
-See `guides/consumer_migration.md` for the details.
+See [Routes and endpoints](routes.md#path-prefix) for the details.
