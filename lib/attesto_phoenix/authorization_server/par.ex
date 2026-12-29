@@ -44,7 +44,10 @@ defmodule AttestoPhoenix.AuthorizationServer.PAR do
       proof's thumbprint is rejected (`invalid_dpop_proof`). Presenting more
       than one `DPoP` proof is rejected (RFC 9449 §4.1). A `dpop_jkt` parameter
       submitted without a proof is honoured as-is, since the proof of possession
-      is demonstrated later at the token endpoint.
+      is demonstrated later at the token endpoint. With
+      `:dpop_bound_access_tokens_required`, a pushed request carrying neither
+      a proof nor `dpop_jkt` is rejected (`invalid_request`;
+      `draft-ietf-oauth-as-metadata-dpop-required-00` §3, RFC 9449 §10.1).
   """
 
   alias Attesto.RequestObject
@@ -216,11 +219,13 @@ defmodule AttestoPhoenix.AuthorizationServer.PAR do
   # No proof keeps any submitted `dpop_jkt` parameter as-is (proof of possession
   # is demonstrated later at the token endpoint); a single proof is verified and
   # its thumbprint stored; more than one proof is an ambiguous request
-  # (RFC 9449 §4.1) and is rejected.
+  # (RFC 9449 §4.1) and is rejected. Under the AS-wide DPoP requirement
+  # (`draft-ietf-oauth-as-metadata-dpop-required-00` §3), a pushed request bound
+  # by neither a proof nor `dpop_jkt` (RFC 9449 §10.1) is rejected.
   defp verify_dpop_binding(config, dpop_input, params) do
     case dpop_proofs(dpop_input) do
       [] ->
-        {:ok, submitted_dpop_jkt(params)}
+        require_dpop_binding(config, submitted_dpop_jkt(params))
 
       [proof] ->
         verify_dpop_proof(config, dpop_input, params, proof)
@@ -229,6 +234,12 @@ defmodule AttestoPhoenix.AuthorizationServer.PAR do
         {:error, error(@error_invalid_dpop_proof, "multiple DPoP proofs")}
     end
   end
+
+  defp require_dpop_binding(%Config{dpop_bound_access_tokens_required: true}, nil) do
+    {:error, error(@error_invalid_request, "DPoP binding required: present a DPoP proof or dpop_jkt")}
+  end
+
+  defp require_dpop_binding(_config, dpop_jkt), do: {:ok, dpop_jkt}
 
   defp verify_dpop_proof(config, dpop_input, params, proof) do
     with {:ok, %{jkt: verified_jkt}} <- Adapter.verify_proof(config, proof, dpop_input),

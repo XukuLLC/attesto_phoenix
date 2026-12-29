@@ -78,7 +78,7 @@ defmodule AttestoPhoenix.Config do
       and check-session endpoints never receive CORS headers.
     * `:identity_chaining` - keyword options for issuing a JWT authorization
       grant to another authorization server from token exchange
-      (`draft-ietf-oauth-identity-chaining-17`). Off by default.
+      (RFC 10092). Off by default.
         * `:enabled` - `true` to turn it on.
         * `:allowed_audiences` - the issuer identifiers a grant may be
           minted for. Required when `:enabled` is `true`, unless
@@ -435,7 +435,8 @@ defmodule AttestoPhoenix.Config do
     * `:authorization_grant_id_claim` - optional access-token claim name for a
       stable, opaque authorization-code family identifier. When configured,
       authorization-code and descendant refresh access tokens carry the
-      authoritative `family_id`; all other grant types omit the claim. A code
+      authoritative `family_id`, and a token-exchange access token copies it
+      from its subject token; all other grant types omit the claim. A code
       that carried no usable `family_id` is permanently ineligible: redemption
       may still create an internal refresh family, but neither its initial nor
       any refreshed access token carries the claim. Within access tokens the
@@ -1147,7 +1148,8 @@ defmodule AttestoPhoenix.Config do
       integer no greater than `2_147_483_647`. Default `1_209_600`.
     * `:refresh_token_max_lifetime` - optional positive lifetime, seconds, for
       an entire refresh family. New families persist a fixed deadline and
-      every rotation is capped by it (RFC 10017 §6.3.2.3). Default `nil`;
+      every rotation is capped by it (RFC 10017 §6.3.2.3), as is the lifetime
+      of each access token minted at refresh. Default `nil`;
       existing families without a deadline retain their inactivity policy.
       The bundled Ecto code store retains a successful authorization-code
       replay marker while the refresh table contains an unexpired member of the
@@ -1198,7 +1200,7 @@ defmodule AttestoPhoenix.Config do
       access token to be DPoP-bound, regardless of the individual client
       callback, and advertise that requirement in authorization-server
       metadata. Default `false`. This is the explicit experimental opt-in from
-      `draft-emelia-oauth-as-metadata-dpop-required-00`; the draft can change.
+      `draft-ietf-oauth-as-metadata-dpop-required-00`; the draft can change.
       Requires `:dpop_enabled`.
     * `:dpop_nonce_required` - require server-issued DPoP nonces. Default `false`.
     * `:mtls_enabled` - enable mTLS (RFC 8705) `cnf` binding. Default `false`.
@@ -2825,7 +2827,7 @@ defmodule AttestoPhoenix.Config do
 
   @doc """
   The merged, defaulted OAuth Identity and Authorization Chaining Across Domains
-  (`draft-ietf-oauth-identity-chaining-17` / RFC 10092) options.
+  (RFC 10092) options.
   """
   @spec identity_chaining(t()) :: keyword()
   def identity_chaining(%__MODULE__{identity_chaining: opts}), do: opts

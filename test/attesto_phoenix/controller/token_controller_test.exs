@@ -2175,6 +2175,10 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
       enable_minting()
       put_config(authorization_grant_id_claim: @authorization_grant_id_claim)
 
+      # The subject token's grant ID is carried forward: the exchanged token
+      # derives from that grant, and the value is under the same signature
+      # as the subject token's `sub` and `scope`.
+
       {:ok, %{access_token: subject_token}} =
         Attesto.Token.mint(attesto_config(), %{
           kind: "client",
@@ -2182,7 +2186,7 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
           scopes: ["documents.read", "documents.write"],
           claims: %{
             "client_id" => "subject-client",
-            @authorization_grant_id_claim => "subject-token-spoof"
+            @authorization_grant_id_claim => "subject-grant"
           }
         })
 
@@ -2203,7 +2207,7 @@ defmodule AttestoPhoenix.Controller.TokenControllerTest do
       assert {:ok, claims} = Attesto.Token.verify(attesto_config(), response["access_token"])
       assert claims["sub"] == "oc_subject"
       assert claims["scope"] == "documents.read"
-      refute Map.has_key?(claims, @authorization_grant_id_claim)
+      assert claims[@authorization_grant_id_claim] == "subject-grant"
     end
 
     test "rejects a requested scope beyond the subject token (RFC 8693 §2.1)" do

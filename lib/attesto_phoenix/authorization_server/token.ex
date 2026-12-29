@@ -94,7 +94,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   # access token).
   @error_invalid_target :invalid_target
 
-  # RFC 8693 token exchange & draft-ietf-oauth-identity-chaining-17 (RFC 10092).
+  # RFC 8693 token exchange & RFC 10092 identity chaining.
   @grant_token_exchange "urn:ietf:params:oauth:grant-type:token-exchange"
   @subject_token_type_access_token "urn:ietf:params:oauth:token-type:access_token"
   @issued_token_type_jwt "urn:ietf:params:oauth:token-type:jwt"
@@ -1646,6 +1646,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
          :ok <- require_granted_scope_within_ceiling(scope, rotated.context.scope),
          credential_claims = refresh_credential_claims(request, rotated.context, scope, requested_credentials),
          requested_claims = refresh_requested_claims(rotated.context),
+         {:ok, family_lifetime_opts} <- refresh_family_lifetime_opts(rotated),
          {:ok, response} <-
            mint_refresh(
              request,
@@ -1659,7 +1660,8 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
              # RFC 9470: the refresh context carries the ORIGINAL acr/auth_time
              # (never re-stamped on rotation), so the refreshed access token
              # reports the real authentication event.
-             audience_opts(rotated.context.resource) ++ context_auth_context_opts(rotated.context)
+             audience_opts(rotated.context.resource) ++
+               context_auth_context_opts(rotated.context) ++ family_lifetime_opts
            ),
          :ok <- link_family_access_token(config, rotated.family_id, response.access_token) do
       response =
@@ -1671,6 +1673,20 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
        [refresh_rotated_event(request, rotated.context.subject, scope, "refresh_token", token_type, binding)]}
     end
   end
+
+  # A family issued with `:refresh_token_max_lifetime` ends at a fixed
+  # deadline. The core caps every successor refresh token at it; an
+  # access token minted at refresh is capped at it too, so the grant ends when
+  # the family does. A deadline already reached refuses the mint.
+  defp refresh_family_lifetime_opts(%{context: %{family_expires_at: deadline}}) when is_integer(deadline) do
+    now = Attesto.NumericDate.now([])
+
+    if deadline > now,
+      do: {:ok, [now: now, lifetime: deadline - now]},
+      else: {:error, refresh_grant_error(:expired)}
+  end
+
+  defp refresh_family_lifetime_opts(_rotated), do: {:ok, []}
 
   # With no `:refresh_completion` callback the work runs directly, in the order
   # it always has. With one, the host receives a secret-free description of the
@@ -2847,6 +2863,7 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
            claims:
              claims
              |> exchange_extra_claims(kind_claim, config)
+             |> Map.merge(exchange_authorization_grant_id_claims(config, claims))
              |> Map.put("act", exchange_actor(claims, authenticated_client_id))
              |> Map.put("client_id", authenticated_client_id)
          },
@@ -3446,6 +3463,17 @@ defmodule AttestoPhoenix.AuthorizationServer.Token do
   end
 
   defp refresh_authorization_grant_id_claims(_config, _rotated), do: %{}
+
+  # A token exchanged from an access token derives from that token's
+  # authorization grant. The subject token is a verified access token of this
+  # server, so its grant-ID claim is library-authored; carry it forward so a
+  # host denylist keyed on the claim also reaches the exchanged token.
+  defp exchange_authorization_grant_id_claims(config, subject_claims) do
+    case Config.authorization_grant_id_claim(config) do
+      nil -> %{}
+      claim -> authorization_grant_id_claims(config, Map.get(subject_claims, claim))
+    end
+  end
 
   # The configured claim is protocol-owned. Unsupported grants pass no trusted
   # value and therefore remove any host-fabricated value; authorization-code and

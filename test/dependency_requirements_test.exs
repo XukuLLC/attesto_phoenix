@@ -61,9 +61,11 @@ defmodule AttestoPhoenix.DependencyRequirementsTest do
         # telemetry sanitizer, 5.3 requires 2.37.0 for DPoP-only resources,
         # 5.5 requires 2.40.0 for its scope parsing policy, 5.6 requires
         # 2.41.0 for halted refusals, 6.1 requires 2.42.0 for
-        # certificate-bound refresh tokens, and 6.2 requires 2.43.0 for
-        # access-token links and key-binding algorithm limits.
-        assert Version.match?("2.43.0", requirement)
+        # certificate-bound refresh tokens, 6.2 requires 2.43.0 for
+        # access-token links and key-binding algorithm limits, and 6.3
+        # requires 2.44.0 for code-store checks in introspection.
+        assert Version.match?("2.44.0", requirement)
+        refute Version.match?("2.43.0", requirement)
         refute Version.match?("2.42.0", requirement)
         refute Version.match?("2.41.0", requirement)
         refute Version.match?("2.40.0", requirement)
@@ -149,7 +151,8 @@ defmodule AttestoPhoenix.DependencyRequirementsTest do
   test "an empty source path selects the released requirement" do
     with_environment(%{"ATTESTO_SOURCE_PATH" => "", "ATTESTO_PATH" => nil}, fn ->
       assert {:attesto, requirement} = dependency!(:attesto)
-      assert Version.match?("2.43.0", requirement)
+      assert Version.match?("2.44.0", requirement)
+      refute Version.match?("2.43.0", requirement)
       refute Version.match?("2.42.0", requirement)
       refute Version.match?("2.40.0", requirement)
       refute Version.match?("2.39.1", requirement)
@@ -213,7 +216,7 @@ defmodule AttestoPhoenix.DependencyRequirementsTest do
     metadata = File.read!(Path.join(output_path, "hex_metadata.config"))
     assert metadata =~ ~s(<<"version">>,<<"#{Mix.Project.config()[:version]}">>)
     assert metadata =~ ~s(<<"name">>,<<"attesto">>)
-    assert metadata =~ ~s(<<"requirement">>,<<">= 2.43.0 and < 3.0.0">>)
+    assert metadata =~ ~s(<<"requirement">>,<<">= 2.44.0 and < 3.0.0">>)
     assert File.regular?(Path.join(output_path, "guides/upgrade_6_0.md"))
     assert File.regular?(Path.join(output_path, "guides/upgrade_5_0.md"))
     assert File.regular?(Path.join(output_path, "guides/upgrade_4_0.md"))

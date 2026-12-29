@@ -647,7 +647,7 @@ config :my_app, AttestoPhoenix.Config,
   authorization_code_ttl: 60,
   authorization_grant_id_claim: "https://api.example.com/claims/oauth_grant_id",
   dpop_enabled: true,
-  # Experimental AS-wide policy from draft-emelia-oauth-as-metadata-dpop-required-00:
+  # Experimental AS-wide policy from draft-ietf-oauth-as-metadata-dpop-required-00:
   dpop_bound_access_tokens_required: false,
   dpop_nonce_required: false,
   mtls_enabled: false,                 # RFC 8705 certificate-bound tokens

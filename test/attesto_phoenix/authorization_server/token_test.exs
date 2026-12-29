@@ -322,6 +322,16 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
     )
   end
 
+  defp grant_id_exchange_request(config, subject_token) do
+    request(config,
+      grant_type: @grant_token_exchange,
+      params: %{
+        "subject_token" => subject_token,
+        "subject_token_type" => @subject_token_type_access_token
+      }
+    )
+  end
+
   # A code carrying the RFC 9470 authentication context the authorize controller
   # would have recorded (acr/auth_time in the code's claims).
   defp start_code_store_with_auth_context(subject, scope, acr, auth_time) do
@@ -1183,6 +1193,47 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
                Token.issue(enabled, grant_id_refresh_request(enabled, initial.refresh_token))
 
       refute claim!(refreshed.access_token, claim)
+    end
+
+    test "a token exchanged from an access token carrying the claim keeps it" do
+      claim = "https://api.example.com/claims/oauth_grant_id"
+
+      config =
+        config(
+          code_store: start_code_store_with_family("oc_user-1", ["read"], "fam-1"),
+          authorization_grant_id_claim: claim
+        )
+
+      assert {:ok, initial, _events} = Token.issue(config, grant_id_code_request(config))
+      assert claim!(initial.access_token, claim) == "fam-1"
+
+      assert {:ok, exchanged, _events} = Token.issue(config, grant_id_exchange_request(config, initial.access_token))
+      assert claim!(exchanged.access_token, claim) == "fam-1"
+    end
+
+    test "a token exchanged from an access token without the claim carries none" do
+      claim = "https://api.example.com/claims/oauth_grant_id"
+
+      config =
+        config(
+          authorization_grant_id_claim: claim,
+          build_principal: fn client, subject, scope ->
+            %{
+              kind: "client",
+              sub: ensure_sub(subject),
+              scopes: scope,
+              claims: %{"client_id" => client.id, claim => "forged"}
+            }
+          end
+        )
+
+      assert {:ok, subject_response, _events} = Token.issue(config, request(config, params: %{"scope" => "read"}))
+      refute claim!(subject_response.access_token, claim)
+
+      assert {:ok, exchanged, _events} =
+               Token.issue(config, grant_id_exchange_request(config, subject_response.access_token))
+
+      refute claim!(exchanged.access_token, claim)
     end
   end
 
@@ -2075,6 +2126,27 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
                Token.issue(config, grant_id_refresh_request(config, initial))
 
       assert rotated_timeout in 119..120
+    end
+
+    test "an access token minted at refresh does not outlive the family deadline" do
+      config = %{refresh_ttl_config(86_400) | refresh_token_max_lifetime: 120}
+      assert {:ok, %{refresh_token: initial}, _} = Token.issue(config, grant_id_code_request(config))
+      deadline = refresh_record!(initial).data.family_expires_at
+
+      assert {:ok, %{access_token: access_token, expires_in: expires_in}, _} =
+               Token.issue(config, grant_id_refresh_request(config, initial))
+
+      assert config.access_token_ttl > 120
+      assert expires_in in 1..120
+      assert claim!(access_token, "exp") <= deadline
+    end
+
+    test "an access token minted at refresh keeps the configured lifetime without a family deadline" do
+      config = refresh_ttl_config(86_400)
+      assert {:ok, %{refresh_token: initial}, _} = Token.issue(config, grant_id_code_request(config))
+
+      assert {:ok, %{expires_in: expires_in}, _} = Token.issue(config, grant_id_refresh_request(config, initial))
+      assert expires_in == config.access_token_ttl
     end
 
     # The sweeper deletes each refresh row by its own `expires_at`. While
@@ -3242,7 +3314,7 @@ defmodule AttestoPhoenix.AuthorizationServer.TokenTest do
     end
   end
 
-  describe "identity chaining Domain A (draft-ietf-oauth-identity-chaining-17 / RFC 10092)" do
+  describe "identity chaining Domain A (RFC 10092)" do
     @grant_jwt_bearer "urn:ietf:params:oauth:grant-type:jwt-bearer"
     @token_type_jwt "urn:ietf:params:oauth:token-type:jwt"
     @token_type_id_jag "urn:ietf:params:oauth:token-type:id-jag"
